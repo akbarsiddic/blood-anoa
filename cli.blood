@@ -1,0 +1,2253 @@
+/// Command-line interface for the anoa browser clone.
+namespace anoa_clone
+
+/// Default CDP port when `--port` is not supplied.
+pub const DEFAULT_CDP_PORT: u16 = 9222u16
+
+/// Version string printed by `anoa --version`.
+pub const CLI_VERSION: str = "anoa-clone 0.1.0"
+
+/// Parsed command-line options plus the remaining command tokens.
+pub struct CliOptions {
+    pub port: u16 = DEFAULT_CDP_PORT,
+    pub host: str = "127.0.0.1",
+    pub token: str = "",
+    pub tab: str = "",
+    pub json: bool = false,
+    pub headless: bool = false,
+    pub user_data_dir: str = "",
+    pub quiet: bool = false,
+    pub help: bool = false,
+    pub version: bool = false,
+    pub start_flag: bool = false,
+    pub rest: Vec<str> = [],
+}
+
+/// Parses a 1..65535 decimal port.
+pub fn parse_port(text: str) -> Option<u16> {
+    let raw: u64 = try {
+        std.num.parse_u64(text)?
+    } catch {
+        std.Malformed { .. } | std.Overflow { .. } => return Option.None,
+    }
+    if raw >= 1u64 && raw <= 65535u64 {
+        Option.Some(raw.to_u16())
+    } else {
+        Option.None
+    }
+}
+
+/// Parses an unsigned decimal integer, returning `None` on malformed input.
+pub fn parse_u64_opt(text: str) -> Option<u64> {
+    try {
+        Option.Some(std.num.parse_u64(text)?)
+    } catch {
+        std.Malformed { .. } | std.Overflow { .. } => Option.None,
+    }
+}
+
+/// Returns whether `name` is a CLI verb implemented by this binary.
+pub fn is_known_verb(name: str) -> bool {
+    if name == "open" || name == "back" || name == "forward" || name == "reload" {
+        return true
+    }
+    if name == "wait" || name == "snapshot" || name == "find" || name == "get" {
+        return true
+    }
+    if name == "eval" || name == "status" || name == "click" || name == "fill" {
+        return true
+    }
+    if name == "type" || name == "press" || name == "scroll" {
+        return true
+    }
+    if name == "tab" || name == "cookies" || name == "storage" || name == "set" {
+        return true
+    }
+    if name == "console" || name == "errors" || name == "network" {
+        return true
+    }
+    if name == "screenshot" || name == "pdf" || name == "exec" || name == "close" {
+        return true
+    }
+    if name == "help" || name == "skills" || name == "version" {
+        return true
+    }
+    false
+}
+
+/// Returns whether a bare token looks like a URL suitable for starting the browser.
+pub fn looks_like_url(token: str) -> bool {
+    if token.contains("://") || token.starts_with("about:") || token.starts_with("data:") || token.starts_with("file:") {
+        return true
+    }
+    if token.starts_with("http:") || token.starts_with("https:") {
+        return true
+    }
+    if token == "localhost" || token.starts_with("localhost:") || token.starts_with("localhost/") {
+        return true
+    }
+    token.contains(".")
+}
+
+/// Adds an `https://` scheme when the user omitted one.
+pub fn normalize_url(raw: str) -> str {
+    if raw.contains("://") || raw.starts_with("about:") || raw.starts_with("data:") || raw.starts_with("file:") || raw.starts_with("javascript:") {
+        raw.clone()
+    } else {
+        "https://${raw}"
+    }
+}
+
+/// Parses argv (excluding argv[0]) into global options and remaining tokens.
+pub fn parse_options(args: Vec<str>, env_token: Option<str>) -> Option<CliOptions> {
+    let opts: CliOptions = CliOptions {}
+    if env_token is .Some(secret) {
+        if secret.len() > 0u64 {
+            opts.token = secret.clone()
+        }
+    }
+    let i: u64 = 0u64
+    while i < args.len() {
+        let arg: str = args[i].clone()
+        if arg == "--port" || arg == "-p" {
+            if i + 1u64 >= args.len() {
+                return Option.None
+            }
+            if parse_port(args[i + 1u64]) is .Some(port) {
+                opts.port = port
+            } else {
+                return Option.None
+            }
+            i += 2u64
+            continue
+        }
+        if arg.starts_with("--port=") {
+            if parse_port(arg[7u64..]) is .Some(port) {
+                opts.port = port
+            } else {
+                return Option.None
+            }
+            i += 1u64
+            continue
+        }
+        if arg == "--host" {
+            if i + 1u64 >= args.len() {
+                return Option.None
+            }
+            opts.host = args[i + 1u64].clone()
+            i += 2u64
+            continue
+        }
+        if arg.starts_with("--host=") {
+            opts.host = arg[7u64..].clone()
+            i += 1u64
+            continue
+        }
+        if arg == "--token" || arg == "--auth-token" {
+            if i + 1u64 >= args.len() {
+                return Option.None
+            }
+            opts.token = args[i + 1u64].clone()
+            i += 2u64
+            continue
+        }
+        if arg.starts_with("--token=") {
+            opts.token = arg[8u64..].clone()
+            i += 1u64
+            continue
+        }
+        if arg.starts_with("--auth-token=") {
+            opts.token = arg[13u64..].clone()
+            i += 1u64
+            continue
+        }
+        if arg == "--tab" {
+            if i + 1u64 >= args.len() {
+                return Option.None
+            }
+            opts.tab = args[i + 1u64].clone()
+            i += 2u64
+            continue
+        }
+        if arg.starts_with("--tab=") {
+            opts.tab = arg[6u64..].clone()
+            i += 1u64
+            continue
+        }
+        if arg == "--json" {
+            opts.json = true
+            i += 1u64
+            continue
+        }
+        if arg == "--headless" || arg.starts_with("--headless=") {
+            opts.headless = true
+            opts.start_flag = true
+            i += 1u64
+            continue
+        }
+        if arg == "--user-data-dir" {
+            if i + 1u64 >= args.len() {
+                return Option.None
+            }
+            opts.user_data_dir = args[i + 1u64].clone()
+            opts.start_flag = true
+            i += 2u64
+            continue
+        }
+        if arg.starts_with("--user-data-dir=") {
+            opts.user_data_dir = arg[16u64..].clone()
+            opts.start_flag = true
+            i += 1u64
+            continue
+        }
+        if arg == "--quiet" {
+            opts.quiet = true
+            opts.start_flag = true
+            i += 1u64
+            continue
+        }
+        if arg == "--ephemeral" {
+            opts.start_flag = true
+            i += 1u64
+            continue
+        }
+        if arg == "--bind" || arg == "--proxy" || arg == "--width" || arg == "--height" {
+            if i + 1u64 >= args.len() {
+                return Option.None
+            }
+            opts.start_flag = true
+            i += 2u64
+            continue
+        }
+        if arg.starts_with("--bind=") || arg.starts_with("--proxy=") || arg.starts_with("--width=") || arg.starts_with("--height=") {
+            opts.start_flag = true
+            i += 1u64
+            continue
+        }
+        if arg == "--help" || arg == "-h" {
+            opts.help = true
+            i += 1u64
+            continue
+        }
+        if arg == "--version" || arg == "-v" {
+            opts.version = true
+            i += 1u64
+            continue
+        }
+        opts.rest.push(arg)
+        i += 1u64
+    }
+    Option.Some(opts)
+}
+
+/// Splits one `exec` script line into argv tokens, honoring quotes and escapes.
+pub fn split_line(line: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    let cur: str = ""
+    let has: bool = false
+    let quote: u8 = 0u8
+    let i: u64 = 0u64
+    let len: u64 = line.len()
+    while i < len {
+        let b: u8 = line.byte(i)
+        if quote != 0u8 {
+            if b == 92u8 && quote == 34u8 && i + 1u64 < len {
+                cur.push(line[i + 1u64..i + 2u64])
+                has = true
+                i += 2u64
+                continue
+            }
+            if b == quote {
+                quote = 0u8
+                has = true
+                i += 1u64
+                continue
+            }
+            let start: u64 = i
+            while i < len {
+                let bb: u8 = line.byte(i)
+                if bb == quote || (quote == 34u8 && bb == 92u8) {
+                    break
+                }
+                i += 1u64
+            }
+            cur.push(line[start..i])
+            has = true
+            continue
+        }
+        if b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8 {
+            if has {
+                out.push(cur.clone())
+                cur.clear()
+                has = false
+            }
+            i += 1u64
+            continue
+        }
+        if b == 34u8 || b == 39u8 {
+            quote = b
+            has = true
+            i += 1u64
+            continue
+        }
+        let start: u64 = i
+        while i < len {
+            let bb: u8 = line.byte(i)
+            if bb == 32u8 || bb == 9u8 || bb == 10u8 || bb == 13u8 || bb == 34u8 || bb == 39u8 {
+                break
+            }
+            i += 1u64
+        }
+        cur.push(line[start..i])
+        has = true
+    }
+    if has {
+        out.push(cur.clone())
+    }
+    out
+}
+
+priv fn out_text(text: str) needs { std.sys.Stdio } {
+    let written: bool = try {
+        std.sys.Stdio.write_out(text)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    let _ = written
+}
+
+priv fn out_line(text: str) needs { std.sys.Stdio } {
+    out_text("${text}\n")
+}
+
+/// Escapes `text` as a JavaScript string literal.
+pub fn js_literal(text: str) -> str {
+    json_encode(json_string(text))
+}
+
+priv fn field_str(value: std.json.Value, key: str, fallback: str) -> str {
+    match json_str(value, key) {
+        .Some(found) => found.clone(),
+        .None => fallback.clone(),
+    }
+}
+
+priv fn field_u64(value: std.json.Value, key: str, fallback: u64) -> u64 {
+    match json_u64(value, key) {
+        .Some(found) => found,
+        .None => fallback,
+    }
+}
+
+priv fn field_bool(value: std.json.Value, key: str, fallback: bool) -> bool {
+    match json_bool(value, key) {
+        .Some(found) => found,
+        .None => fallback,
+    }
+}
+
+/// Renders a page-returned JSON value for human output.
+pub fn value_to_text(value: std.json.Value) -> str {
+    if value.as_str() is .Some(text) {
+        return text.clone()
+    }
+    if value.as_bool() is .Some(flag) {
+        return if flag { "true" } else { "false" }
+    }
+    if value.as_u64() is .Some(number) {
+        return "${number}"
+    }
+    if value.as_i64() is .Some(number) {
+        return "${number}"
+    }
+    if value.as_f64() is .Some(number) {
+        let text: str = ""
+        std.text.push_f64_shortest(mut text, number)
+        return text
+    }
+    if value.is_null() {
+        return "null"
+    }
+    json_encode(value)
+}
+
+priv fn eval_params(expr: str) -> std.json.Value {
+    json_object_of([
+        ("expression", json_string(expr)),
+        ("returnByValue", json_bool_value(true)),
+        ("awaitPromise", json_bool_value(true)),
+        ("userGesture", json_bool_value(true)),
+    ])
+}
+
+priv fn exception_text(raw: std.json.Value) -> str {
+    if json_get(raw, "exceptionDetails") is .Some(details) {
+        if json_get(details, "exception") is .Some(exc) {
+            if json_str(exc, "description") is .Some(description) {
+                return description.clone()
+            }
+        }
+        return field_str(details, "text", "JavaScript exception").clone()
+    }
+    "JavaScript exception"
+}
+
+priv fn eval_raw(mut c: CdpClient, session: Option<str>, expr: str) -> std.json.Value needs { std.sys.Host, tls.Tls } fails { AppError } {
+    let params: str = json_encode(eval_params(expr))
+    CdpClient.call(mut c, "Runtime.evaluate", params, session)?
+}
+
+priv fn eval_value(mut c: CdpClient, session: Option<str>, expr: str) -> std.json.Value needs { std.sys.Host, tls.Tls } fails { AppError } {
+    let raw: std.json.Value = eval_raw(mut c, session, expr)?
+    if json_get(raw, "exceptionDetails") is .Some(_ignored) {
+        fail AppError { message: "JavaScript error: ${exception_text(raw)}" }
+    }
+    let inner: std.json.Value = json_get(raw, "result") ?? json_null()
+    match json_get(inner, "value") {
+        .Some(value) => value,
+        .None => json_null(),
+    }
+}
+
+priv fn try_eval_value(mut c: CdpClient, session: Option<str>, expr: str) -> Option<std.json.Value> needs { std.sys.Host, tls.Tls } {
+    try {
+        Option.Some(eval_value(mut c, session, expr)?)
+    } catch {
+        AppError { .. } => Option.None,
+    }
+}
+
+priv fn install_helper(mut c: CdpClient, session: Option<str>) -> () needs { std.sys.Host, tls.Tls } fails { AppError } {
+    let _ = eval_raw(mut c, session, PAGE_HELPER_JS)?
+}
+
+priv fn attach_page(mut c: CdpClient, target_id: str) -> str needs { std.sys.Host, tls.Tls } fails { AppError } {
+    let params: str = json_encode(json_object_of([
+        ("targetId", json_string(target_id)),
+        ("flatten", json_bool_value(true)),
+    ]))
+    let result: std.json.Value = CdpClient.call(mut c, "Target.attachToTarget", params, Option.None)?
+    match json_str(result, "sessionId") {
+        .Some(session_id) => session_id.clone(),
+        .None => fail AppError { message: "could not attach to target ${target_id}" },
+    }
+}
+
+priv fn get_current_url(mut c: CdpClient, session: Option<str>) -> str needs { std.sys.Host, tls.Tls } fails { AppError } {
+    let value: std.json.Value = eval_value(mut c, session, "location.href")?
+    match value.as_str() {
+        .Some(text) => text.clone(),
+        .None => "",
+    }
+}
+
+priv struct TargetInfo {
+    id: str,
+    title: str,
+    url: str,
+}
+
+priv fn get_page_targets(mut c: CdpClient) -> Vec<TargetInfo> needs { std.sys.Host, tls.Tls } fails { AppError } {
+    let result: std.json.Value = CdpClient.call(mut c, "Target.getTargets", "{}", Option.None)?
+    let out: Vec<TargetInfo> = Vec.new()
+    if json_get(result, "targetInfos") is .Some(infos) {
+        if json_array(infos) is .Some(items) {
+            for i in 0..items.len() {
+                let item: std.json.Value = items[i].clone()
+                if field_str(item, "type", "") == "page" {
+                    let id: str = field_str(item, "targetId", "")
+                    if id.len() > 0u64 {
+                        out.push(TargetInfo {
+                            id,
+                            title: field_str(item, "title", ""),
+                            url: field_str(item, "url", ""),
+                        })
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+priv fn vec_has(items: Vec<str>, needle: str) -> bool {
+    for i in 0..items.len() {
+        if items[i] == needle {
+            return true
+        }
+    }
+    false
+}
+
+priv fn sync_state(mut c: CdpClient, port: u16) -> TabState needs { std.sys.Host, tls.Tls } fails { AppError } {
+    let state: TabState = load_state(port)
+    let targets: Vec<TargetInfo> = get_page_targets(mut c)?
+    if targets.len() == 0u64 {
+        let params: str = json_encode(json_object_of([("url", json_string("about:blank"))]))
+        let created: std.json.Value = CdpClient.call(mut c, "Target.createTarget", params, Option.None)?
+        let id: str = field_str(created, "targetId", "")
+        if id.len() > 0u64 {
+            targets.push(TargetInfo { id, title: "", url: "about:blank" })
+        }
+    }
+    let live: Vec<str> = Vec.new()
+    for i in 0..targets.len() {
+        live.push(targets[i].id.clone())
+    }
+    let prev_active: str = state.active.clone()
+    let idx: u64 = 0u64
+    while idx < state.tabs.len() {
+        let tid: str = state.tabs[idx].target_id.clone()
+        if !vec_has(live, tid) {
+            let tab_id: str = state.tabs[idx].tab.clone()
+            let _ = close_tab(mut state, tab_id)
+        } else {
+            idx += 1u64
+        }
+    }
+    for i in 0..targets.len() {
+        let tid: str = targets[i].id.clone()
+        if find_tab(state, tid).is_none() {
+            let _ = assign_tab(mut state, tid, "")
+        }
+    }
+    if prev_active.len() > 0u64 && find_tab(state, prev_active).is_some() {
+        let _ = select_tab(mut state, prev_active)
+    } else if state.tabs.len() > 0u64 {
+        let first_tab: str = state.tabs[0].tab.clone()
+        let _ = select_tab(mut state, first_tab)
+    }
+    state
+}
+
+priv struct SelectedTab {
+    target_id: str,
+    tab: str,
+    name: str,
+}
+
+priv fn select_target(mut c: CdpClient, opts: CliOptions) -> SelectedTab needs { std.sys.Host, tls.Tls } fails { AppError } {
+    let state: TabState = sync_state(mut c, opts.port)?
+    let _ = save_state(opts.port, state)
+    if opts.tab.len() > 0u64 {
+        match find_tab(state, opts.tab) {
+            .Some(entry) => SelectedTab {
+                target_id: entry.target_id.clone(),
+                tab: entry.tab.clone(),
+                name: entry.name.clone(),
+            },
+            .None => fail AppError { message: "no tab matching '${opts.tab}'" },
+        }
+    } else {
+        match active_target(state) {
+            .Some(target_id) => match find_tab(state, target_id) {
+                .Some(entry) => SelectedTab {
+                    target_id: entry.target_id.clone(),
+                    tab: entry.tab.clone(),
+                    name: entry.name.clone(),
+                },
+                .None => fail AppError { message: "no active tab" },
+            },
+            .None => fail AppError { message: "no active tab" },
+        }
+    }
+}
+
+priv struct PortOverrides {
+    media: str = "",
+    offline: bool = false,
+    has_offline: bool = false,
+    has_geo: bool = false,
+    lat: f64 = 0.0,
+    lng: f64 = 0.0,
+}
+
+priv fn overrides_path(port: u16) -> str needs { std.sys.Host } {
+    "${default_data_dir()}/port-${port}-overrides.json"
+}
+
+priv fn load_overrides(port: u16) -> PortOverrides needs { std.sys.Host } {
+    let result: PortOverrides = PortOverrides {}
+    let path: str = overrides_path(port)
+    let raw: str = try {
+        std.sys.Fs.read_text(path)?
+    } catch {
+        std.sys.IoError { .. } | std.Malformed { .. } => return result,
+    }
+    match parse_json(raw) {
+        .Some(doc) => {
+            if json_str(doc, "media") is .Some(media) {
+                result.media = media.clone()
+            }
+            if json_bool(doc, "offline") is .Some(flag) {
+                result.offline = flag
+                result.has_offline = true
+            }
+            if json_get(doc, "lat") is .Some(lat_value) {
+                if lat_value.as_f64() is .Some(lat) {
+                    result.lat = lat
+                }
+            }
+            if json_get(doc, "lng") is .Some(lng_value) {
+                if lng_value.as_f64() is .Some(lng) {
+                    result.lng = lng
+                }
+            }
+            if json_bool(doc, "has_geo") is .Some(flag) {
+                result.has_geo = flag
+            }
+            result
+        },
+        .None => result,
+    }
+}
+
+priv fn save_overrides(port: u16, ov: PortOverrides) -> () needs { std.sys.Host } {
+    let dir: str = default_data_dir()
+    try {
+        std.sys.Fs.make_dir_all(dir)?
+    } catch {
+        std.sys.IoError { .. } => return,
+    }
+    let doc: std.json.Value = json_object_of([
+        ("media", json_string(ov.media)),
+        ("offline", json_bool_value(ov.offline)),
+        ("has_offline", json_bool_value(ov.has_offline)),
+        ("has_geo", json_bool_value(ov.has_geo)),
+        ("lat", std.json.Value.from_f64(ov.lat)),
+        ("lng", std.json.Value.from_f64(ov.lng)),
+    ])
+    let written: bool = try {
+        std.sys.write_text(overrides_path(port), json_encode(doc))?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    let _ = written
+}
+
+priv fn apply_overrides(mut c: CdpClient, session: Option<str>, ov: PortOverrides) -> () needs { std.sys.Host, tls.Tls } fails { AppError } {
+    if ov.media.len() > 0u64 {
+        let feature: std.json.Value = json_object_of([
+            ("name", json_string("prefers-color-scheme")),
+            ("value", json_string(ov.media)),
+        ])
+        let params: str = json_encode(json_object_of([("features", json_array_of([feature]))]))
+        let _ = CdpClient.call(mut c, "Emulation.setEmulatedMedia", params, session)?
+    }
+    if ov.has_offline {
+        let params: str = json_encode(json_object_of([
+            ("offline", json_bool_value(ov.offline)),
+            ("latency", json_number(0u64)),
+            ("downloadThroughput", std.json.Value.from_i64(-1i64)),
+            ("uploadThroughput", std.json.Value.from_i64(-1i64)),
+        ]))
+        let _ = CdpClient.call(mut c, "Network.emulateNetworkConditions", params, session)?
+    }
+    if ov.has_geo {
+        let params: str = json_encode(json_object_of([
+            ("latitude", std.json.Value.from_f64(ov.lat)),
+            ("longitude", std.json.Value.from_f64(ov.lng)),
+            ("accuracy", json_number(1u64)),
+        ]))
+        let _ = CdpClient.call(mut c, "Emulation.setGeolocationOverride", params, session)?
+    }
+}
+
+priv struct PageCtx {
+    tab: str,
+    name: str,
+    session: str,
+}
+
+priv fn prepare_page(mut c: CdpClient, opts: CliOptions) -> PageCtx needs { std.sys.Host, tls.Tls } fails { AppError } {
+    let selected: SelectedTab = select_target(mut c, opts)?
+    let session_id: str = attach_page(mut c, selected.target_id)?
+    let session: Option<str> = Option.Some(session_id.clone())
+    let overrides: PortOverrides = load_overrides(opts.port)
+    apply_overrides(mut c, session, overrides)?
+    install_helper(mut c, session)?
+    PageCtx { tab: selected.tab, name: selected.name, session: session_id }
+}
+
+priv fn has_token(args: Vec<str>, token: str) -> bool {
+    for i in 0..args.len() {
+        if args[i] == token {
+            return true
+        }
+    }
+    false
+}
+
+priv fn arg_str(args: Vec<str>, index: u64, fallback: str) -> str {
+    if index < args.len() {
+        args[index].clone()
+    } else {
+        fallback.clone()
+    }
+}
+
+/// Entry point for the CLI; returns the process exit code.
+pub fn run(args: Vec<str>) -> u8 needs { std.sys.Host, http.Client, http.HostLookup, tls.Tls } {
+    let env_token: Option<str> = std.sys.Env.var("ANOA_TOKEN")
+    let parsed: Option<CliOptions> = parse_options(args, env_token)
+    let opts: CliOptions = match parsed {
+        .Some(found) => found,
+        .None => {
+            std.sys.Stdio.eprintln("anoa: invalid option value (try `anoa help`)")
+            return 2u8
+        },
+    }
+    if opts.help {
+        out_text(help_main())
+        return 0u8
+    }
+    if opts.version {
+        out_line(CLI_VERSION)
+        return 0u8
+    }
+    if opts.rest.len() == 0u64 {
+        if opts.start_flag {
+            return start_browser(opts)
+        }
+        out_text(help_main())
+        return 0u8
+    }
+    let first: str = opts.rest[0].clone()
+    if is_known_verb(first) {
+        return dispatch(opts)
+    }
+    if first.starts_with("-") {
+        std.sys.Stdio.eprintln("anoa: unknown option '${first}'\nRun `anoa help` for usage.")
+        return 2u8
+    }
+    if opts.start_flag || looks_like_url(first) {
+        return start_browser(opts)
+    }
+    std.sys.Stdio.eprintln("anoa: unknown command '${first}'\nRun `anoa help` for the list of commands.")
+    2u8
+}
+
+priv fn start_browser(opts: CliOptions) -> u8 needs { std.sys.Host } {
+    let data_dir: str = if opts.user_data_dir.len() > 0u64 {
+        opts.user_data_dir.clone()
+    } else {
+        default_data_dir()
+    }
+    try {
+        std.sys.Fs.make_dir_all(data_dir)?
+    } catch {
+        std.sys.IoError { kind, path } => {
+            let err: std.sys.IoError = std.sys.IoError { kind, path }
+            let msg: str = "anoa: cannot create data directory: "
+            err.show(mut msg)
+            std.sys.Stdio.eprintln(msg)
+            return 1u8
+        },
+    }
+    if !opts.quiet {
+        std.sys.Stdio.eprintln("anoa: starting Chromium on ${opts.host}:${opts.port} (profile ${data_dir})")
+    }
+    run_chrome(opts.host, opts.port, data_dir, true)
+}
+
+priv fn dispatch(opts: CliOptions) -> u8 needs { std.sys.Host, http.Client, http.HostLookup, tls.Tls } {
+    let verb: str = opts.rest[0].clone()
+    if verb == "version" {
+        out_line(CLI_VERSION)
+        return 0u8
+    }
+    if verb == "help" {
+        if opts.rest.len() >= 2u64 {
+            let group: str = opts.rest[1].clone()
+            match help_group(group) {
+                .Some(text) => {
+                    out_text(text)
+                    return 0u8
+                },
+                .None => {
+                    std.sys.Stdio.eprintln("anoa: unknown help group '${group}'\nRun `anoa help` for the list of groups.")
+                    return 2u8
+                },
+            }
+        }
+        out_text(help_main())
+        return 0u8
+    }
+    if verb == "skills" {
+        let sub: str = if opts.rest.len() >= 2u64 { opts.rest[1].clone() } else { "list" }
+        if sub == "list" {
+            out_text(skills_list())
+            return 0u8
+        }
+        if sub == "get" {
+            if opts.rest.len() < 3u64 {
+                std.sys.Stdio.eprintln("anoa: skills get needs a name (core or commands)")
+                return 2u8
+            }
+            let name: str = opts.rest[2].clone()
+            match skills_get(name) {
+                .Some(text) => {
+                    out_text(text)
+                    return 0u8
+                },
+                .None => {
+                    std.sys.Stdio.eprintln("anoa: unknown skill '${name}' (try `anoa skills list`)")
+                    return 2u8
+                },
+            }
+        }
+        std.sys.Stdio.eprintln("anoa: unknown skills command '${sub}'")
+        return 2u8
+    }
+    if verb == "exec" {
+        return run_exec(opts)
+    }
+    attach_command(opts)
+}
+
+priv fn attach_command(opts: CliOptions) -> u8 needs { std.sys.Host, http.Client, http.HostLookup, tls.Tls } {
+    if !browser_wait_ready(opts.host, opts.port, 0u64) {
+        std.sys.Stdio.eprintln("anoa: no browser listening on ${opts.host}:${opts.port}")
+        return 3u8
+    }
+    let token: Option<str> = if opts.token.len() > 0u64 { Option.Some(opts.token.clone()) } else { Option.None }
+    let client = try {
+        CdpClient.connect(opts.host, opts.port, token)?
+    } catch {
+        err => {
+            std.sys.Stdio.eprintln("anoa: no browser listening on ${opts.host}:${opts.port} (${err.message})")
+            return 3u8
+        },
+    }
+    let code: u8 = try {
+        run_attached(mut client, opts)?
+    } catch {
+        err => {
+            std.sys.Stdio.eprintln("anoa: ${err.message}")
+            1u8
+        },
+    }
+    CdpClient.close(move client)
+    code
+}
+
+priv fn run_attached(mut c: CdpClient, opts: CliOptions) -> u8 needs { std.sys.Host, http.Client, tls.Tls } fails { AppError } {
+    let verb: str = opts.rest[0].clone()
+    if verb == "close" {
+        return cmd_close(mut c, opts)
+    }
+    if verb == "status" {
+        return cmd_status(mut c, opts)?
+    }
+    if verb == "open" || verb == "back" || verb == "forward" || verb == "reload" {
+        return cmd_navigate(mut c, opts)?
+    }
+    if verb == "wait" {
+        return cmd_wait(mut c, opts)?
+    }
+    if verb == "snapshot" {
+        return cmd_snapshot(mut c, opts)?
+    }
+    if verb == "find" {
+        return cmd_find(mut c, opts)?
+    }
+    if verb == "get" {
+        return cmd_get(mut c, opts)?
+    }
+    if verb == "eval" {
+        return cmd_eval(mut c, opts)?
+    }
+    if verb == "click" {
+        return cmd_click(mut c, opts)?
+    }
+    if verb == "fill" {
+        return cmd_fill(mut c, opts)?
+    }
+    if verb == "type" {
+        return cmd_type(mut c, opts)?
+    }
+    if verb == "press" {
+        return cmd_press(mut c, opts)?
+    }
+    if verb == "scroll" {
+        return cmd_scroll(mut c, opts)?
+    }
+    if verb == "tab" {
+        return cmd_tab(mut c, opts)?
+    }
+    if verb == "cookies" {
+        return cmd_cookies(mut c, opts)?
+    }
+    if verb == "storage" {
+        return cmd_storage(mut c, opts)?
+    }
+    if verb == "set" {
+        return cmd_set(mut c, opts)?
+    }
+    if verb == "console" {
+        return cmd_console(mut c, opts)?
+    }
+    if verb == "errors" {
+        return cmd_errors(mut c, opts)?
+    }
+    if verb == "network" {
+        return cmd_network(mut c, opts)?
+    }
+    if verb == "screenshot" {
+        return cmd_screenshot(mut c, opts)?
+    }
+    if verb == "pdf" {
+        return cmd_pdf(mut c, opts)?
+    }
+    std.sys.Stdio.eprintln("anoa: unknown command '${verb}'")
+    2u8
+}
+
+priv fn cmd_status(mut c: CdpClient, opts: CliOptions) -> u8 needs { std.sys.Host, tls.Tls } fails { AppError } {
+    let page: PageCtx = prepare_page(mut c, opts)?
+    let session: Option<str> = Option.Some(page.session.clone())
+    let info: std.json.Value = eval_value(mut c, session, "window.__anoa.info()")?
+    let url: str = field_str(info, "url", "")
+    let title: str = field_str(info, "title", "")
+    let ready: str = field_str(info, "ready", "")
+    if opts.json {
+        let entries: Vec<(str, std.json.Value)> = [
+            ("host", json_string(opts.host)),
+            ("port", json_number(opts.port.to_u64())),
+            ("attached", json_bool_value(true)),
+            ("tab", json_string(page.tab)),
+            ("name", json_string(page.name)),
+            ("url", json_string(url)),
+            ("title", json_string(title)),
+            ("ready", json_string(ready)),
+        ]
+        out_line(json_encode(json_object_of(entries)))
+        return 0u8
+    }
+    out_line("attached to ${opts.host}:${opts.port}")
+    out_line("tab: ${page.tab}")
+    out_line("url: ${url}")
+    out_line("title: ${title}")
+    out_line("ready: ${ready}")
+    0u8
+}
+
+priv fn cmd_close(mut c: CdpClient, opts: CliOptions) -> u8 needs { std.sys.Host, http.Client, tls.Tls } {
+    c.timeout_ms = 2_000u64
+    let _ = try {
+        CdpClient.call(mut c, "Browser.close", "{}", Option.None)?
+    } catch {
+        AppError { .. } => json_null(),
+    }
+    let token: Option<str> = if opts.token.len() > 0u64 { Option.Some(opts.token.clone()) } else { Option.None }
+    let start: u64 = std.sys.Clock.now()
+    let deadline: u64 = start + 5_000_000_000u64
+    loop {
+        if browser_ws_url(opts.host, opts.port, token) is .None {
+            return 0u8
+        }
+        let now: u64 = std.sys.Clock.now()
+        if now >= deadline {
+            return 0u8
+        }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+    0u8
+}
+
+priv fn url_matches(url: str, expected: str) -> bool {
+    if expected.len() == 0u64 {
+        return true
+    }
+    url == expected || url.starts_with(expected) || expected.starts_with(url)
+}
+
+priv fn page_ready(mut c: CdpClient, session: Option<str>) -> bool needs { std.sys.Host, tls.Tls } {
+    match try_eval_value(mut c, session, "document.readyState") {
+        .Some(value) => value.as_str() == Option.Some("complete"),
+        .None => false,
+    }
+}
+
+priv fn wait_ready(mut c: CdpClient, session: Option<str>, expected: str, timeout_ms: u64) -> bool needs { std.sys.Host, tls.Tls } {
+    let start: u64 = std.sys.Clock.now()
+    let deadline: u64 = start + timeout_ms * 1_000_000u64
+    loop {
+        if page_ready(mut c, session) {
+            let current: str = option_str(try_eval_value(mut c, session, "location.href"))
+            if url_matches(current, expected) {
+                return true
+            }
+        }
+        let now: u64 = std.sys.Clock.now()
+        if now >= deadline {
+            return false
+        }
+        std.sys.Clock.sleep(std.time.millis(40))
+    }
+}
+
+priv fn option_str(value: Option<std.json.Value>) -> str {
+    match value {
+        .Some(found) => match found.as_str() {
+            .Some(text) => text.clone(),
+            .None => "",
+        },
+        .None => "",
+    }
+}
+
+priv fn cmd_navigate(mut c: CdpClient, opts: CliOptions) -> u8 needs { std.sys.Host, tls.Tls } fails { AppError } {
+    let verb: str = opts.rest[0].clone()
+    let page: PageCtx = prepare_page(mut c, opts)?
+    let session: Option<str> = Option.Some(page.session.clone())
+    if verb == "open" {
+        if opts.rest.len() < 2u64 {
+            std.sys.Stdio.eprintln("anoa: open needs a url")
+            return 2u8
+        }
+        let target_url: str = normalize_url(opts.rest[1].clone())
+        let before_url: str = get_current_url(mut c, session)?
+        let nav_expr: str = "location.href = ${js_literal(target_url.clone())}; 'navigating'"
+        let _ = eval_value(mut c, session, nav_expr)?
+        if before_url == target_url {
+            sleep_ms(120u64)
+        }
+        let loaded: bool = wait_ready(mut c, session, target_url.clone(), 15_000u64)
+        if !loaded {
+            fail AppError { message: "timed out waiting for ${target_url} to load" }
+        }
+    } else if verb == "back" || verb == "forward" {
+        let before: str = get_current_url(mut c, session)?
+        let expr: str = if verb == "back" { "history.back()" } else { "history.forward()" }
+        let _ = eval_value(mut c, session, expr)?
+        let start: u64 = std.sys.Clock.now()
+        let deadline: u64 = start + 10_000_000_000u64
+        let changed: bool = false
+        loop {
+            let current: str = option_str(try_eval_value(mut c, session, "location.href"))
+            if current != before && current.len() > 0u64 && page_ready(mut c, session) {
+                changed = true
+                break
+            }
+            let now: u64 = std.sys.Clock.now()
+            if now >= deadline {
+                break
+            }
+            std.sys.Clock.sleep(std.time.millis(40))
+        }
+        if !changed {
+            fail AppError { message: "history navigation did not change the page" }
+        }
+    } else {
+        let before: str = get_current_url(mut c, session)?
+        let params: str = json_encode(json_object_of([("ignoreCache", json_bool_value(true))]))
+        let _ = CdpClient.call(mut c, "Page.reload", params, session)?
+        std.sys.Clock.sleep(std.time.millis(120))
+        let loaded: bool = wait_ready(mut c, session, before, 15_000u64)
+        if !loaded {
+            fail AppError { message: "timed out waiting for reload" }
+        }
+    }
+    let title_value: std.json.Value = eval_value(mut c, session, "document.title")?
+    let url_value: std.json.Value = eval_value(mut c, session, "location.href")?
+    let title: str = value_to_text(title_value)
+    let url: str = value_to_text(url_value)
+    if opts.json {
+        out_line(json_encode(json_object_of([
+            ("title", json_string(title)),
+            ("url", json_string(url)),
+            ("tab", json_string(page.tab)),
+        ])))
+    } else {
+        out_line(title)
+        out_line(url)
+    }
+    0u8
+}
+
+priv fn sleep_ms(ms: u64) needs { std.sys.Clock } {
+    if ms > 0u64 && ms < 9_000_000_000u64 {
+        std.sys.Clock.sleep(std.time.millis(ms.to_i64()))
+    }
+}
+
+priv fn wait_for_js_bool(mut c: CdpClient, session: Option<str>, expr: str, timeout_ms: u64) -> bool needs { std.sys.Host, tls.Tls } {
+    let start: u64 = std.sys.Clock.now()
+    let deadline: u64 = start + timeout_ms * 1_000_000u64
+    loop {
+        let val: Option<std.json.Value> = try_eval_value(mut c, session, expr)
+        if val is .Some(found) {
+            if found.as_bool() == Option.Some(true) {
+                return true
+            }
+        }
+        let now: u64 = std.sys.Clock.now()
+        if now >= deadline {
+            return false
+        }
+        std.sys.Clock.sleep(std.time.millis(40))
+    }
+}
+
+priv fn cmd_wait(mut c: CdpClient, opts: CliOptions) -> u8 needs { std.sys.Host, tls.Tls } fails { AppError } {
+    let page: PageCtx = prepare_page(mut c, opts)?
+    let session: Option<str> = Option.Some(page.session.clone())
+    let args: Vec<str> = opts.rest
+    let timeout: u64 = 15_000u64
+    let timeout_ms: u64 = timeout
+    let mut_timeout: u64 = timeout_ms
+    let wait_ms: u64 = 0u64
+    let has_wait_ms: bool = false
+    let load: bool = false
+    let network_idle: bool = false
+    let network_idle_ms: u64 = 500u64
+    let selector: str = ""
+    let text: str = ""
+    let url_frag: str = ""
+    let fn_expr: str = ""
+    let state: str = "visible"
+    let has_selector: bool = false
+    let has_text: bool = false
+    let has_url: bool = false
+    let has_fn: bool = false
+    let i: u64 = 1u64
+    while i < args.len() {
+        let arg: str = args[i].clone()
+        if arg == "--load" {
+            load = true
+            i += 1u64
+            continue
+        }
+        if arg == "--network-idle" {
+            network_idle = true
+            i += 1u64
+            continue
+        }
+        if arg == "--network-idle-ms" && i + 1u64 < args.len() {
+            network_idle_ms = parse_u64_opt(args[i + 1u64]) ?? 500u64
+            i += 2u64
+            continue
+        }
+        if arg == "--ms" && i + 1u64 < args.len() {
+            wait_ms = parse_u64_opt(args[i + 1u64]) ?? 0u64
+            has_wait_ms = true
+            i += 2u64
+            continue
+        }
+        if arg == "--timeout" && i + 1u64 < args.len() {
+            mut_timeout = parse_u64_opt(args[i + 1u64]) ?? 15_000u64
+            i += 2u64
+            continue
+        }
+        if arg == "--selector" && i + 1u64 < args.len() {
+            selector = args[i + 1u64].clone()
+            has_selector = true
+            i += 2u64
+            continue
+        }
+        if arg == "--text" && i + 1u64 < args.len() {
+            text = args[i + 1u64].clone()
+            has_text = true
+            i += 2u64
+            continue
+        }
+        if arg == "--url" && i + 1u64 < args.len() {
+            url_frag = args[i + 1u64].clone()
+            has_url = true
+            i += 2u64
+            continue
+        }
+        if arg == "--fn" && i + 1u64 < args.len() {
+            fn_expr = args[i + 1u64].clone()
+            has_fn = true
+            i += 2u64
+            continue
+        }
+        if arg == "--state" && i + 1u64 < args.len() {
+            state = args[i + 1u64].clone()
+            i += 2u64
+            continue
+        }
+        if arg.starts_with("--") {
+            i += 1u64
+            continue
+        }
+        if parse_u64_opt(arg) is .Some(ms) {
+            wait_ms = ms
+            has_wait_ms = true
+        } else {
+            selector = arg
+            has_selector = true
+        }
+        i += 1u64
+    }
+    let timeout_ms: u64 = mut_timeout
+    if has_wait_ms {
+        sleep_ms(wait_ms)
+        return 0u8
+    }
+    let expr: str = if has_selector {
+        if state == "hidden" {
+            "window.__anoa.isHidden(${js_literal(selector)}).hidden"
+        } else {
+            "!window.__anoa.isHidden(${js_literal(selector)}).hidden"
+        }
+    } else if has_text {
+        "window.__anoa.hasText(${js_literal(text)}).found"
+    } else if has_url {
+        "location.href.indexOf(${js_literal(url_frag)}) !== -1"
+    } else if has_fn {
+        "Boolean(${fn_expr})"
+    } else if network_idle {
+        "window.__anoa.netIdle(${network_idle_ms})"
+    } else {
+        "document.readyState === 'complete'"
+    }
+    let ok_wait: bool = wait_for_js_bool(mut c, session, expr, timeout_ms)
+    if !ok_wait {
+        let label: str = if has_selector {
+            "selector ${selector}"
+        } else if has_text {
+            "text '${text}'"
+        } else if has_url {
+            "url containing '${url_frag}'"
+        } else if has_fn {
+            "function ${fn_expr}"
+        } else if network_idle {
+            "network idle"
+        } else {
+            "page load"
+        }
+        fail AppError { message: "timed out waiting for ${label}" }
+    }
+    let _ = load
+    0u8
+}
+
+priv fn render_snapshot(snap: std.json.Value) needs { std.sys.Stdio } {
+    out_line(field_str(snap, "title", ""))
+    out_line(field_str(snap, "url", ""))
+    if json_get(snap, "headings") is .Some(headings) {
+        let count: u64 = json_array_len(headings)
+        for i in 0..count {
+            if json_at(headings, i) is .Some(heading) {
+                out_line("  h${field_u64(heading, "level", 1u64)} ${field_str(heading, "text", "")}")
+            }
+        }
+    }
+    if json_get(snap, "elements") is .Some(elements) {
+        let count: u64 = json_array_len(elements)
+        for i in 0..count {
+            if json_at(elements, i) is .Some(el) {
+                let ref: str = field_str(el, "ref", "")
+                let role: str = field_str(el, "role", "")
+                let name: str = field_str(el, "name", "")
+                let state_text: str = ""
+                if json_get(el, "state") is .Some(states) {
+                    let sc: u64 = json_array_len(states)
+                    for j in 0..sc {
+                        if json_at(states, j) is .Some(part) {
+                            if part.as_str() is .Some(word) {
+                                if state_text.len() > 0u64 {
+                                    state_text.push(", ")
+                                }
+                                state_text.push(word)
+                            }
+                        }
+                    }
+                }
+                if state_text.len() > 0u64 {
+                    out_line("  ${ref}  ${role}  ${name}  [${state_text}]")
+                } else {
+                    out_line("  ${ref}  ${role}  ${name}")
+                }
+            }
+        }
+    }
+}
+
+priv fn cmd_snapshot(mut c: CdpClient, opts: CliOptions) -> u8 needs { std.sys.Host, tls.Tls } fails { AppError } {
+    let page: PageCtx = prepare_page(mut c, opts)?
+    let session: Option<str> = Option.Some(page.session.clone())
+    let interactive: bool = has_token(opts.rest, "-i") || has_token(opts.rest, "--interactive")
+    let expr: str = if interactive {
+        "window.__anoa.snapshot(true)"
+    } else {
+        "window.__anoa.snapshot(false)"
+    }
+    let snap: std.json.Value = eval_value(mut c, session, expr)?
+    if opts.json {
+        out_line(json_encode(snap))
+    } else {
+        render_snapshot(snap)
+    }
+    0u8
+}
+
+priv fn cmd_find(mut c: CdpClient, opts: CliOptions) -> u8 needs { std.sys.Host, tls.Tls } fails { AppError } {
+    if opts.rest.len() < 3u64 {
+        std.sys.Stdio.eprintln("anoa: find needs role|text|selector <query>")
+        return 2u8
+    }
+    let page: PageCtx = prepare_page(mut c, opts)?
+    let session: Option<str> = Option.Some(page.session.clone())
+    let kind: str = opts.rest[1].clone()
+    let query: str = opts.rest[2].clone()
+    let nth: u64 = 0u64
+    let i: u64 = 3u64
+    while i < opts.rest.len() {
+        if opts.rest[i] == "--nth" && i + 1u64 < opts.rest.len() {
+            nth = parse_u64_opt(opts.rest[i + 1u64]) ?? 0u64
+            i += 2u64
+            continue
+        }
+        i += 1u64
+    }
+    let nth_js: str = if nth > 0u64 { "${nth}" } else { "null" }
+    let expr: str = "window.__anoa.find(${js_literal(kind)}, ${js_literal(query)}, ${nth_js})"
+    let result: std.json.Value = eval_value(mut c, session, expr)?
+    if opts.json {
+        out_line(json_encode(result))
+        return 0u8
+    }
+    if json_get(result, "matches") is .Some(matches) {
+        let count: u64 = json_array_len(matches)
+        if count == 0u64 {
+            out_line("no matches")
+            return 0u8
+        }
+        for i in 0..count {
+            if json_at(matches, i) is .Some(m) {
+                out_line("${field_str(m, "ref", "")}  ${field_str(m, "role", "")}  ${field_str(m, "name", "")}")
+            }
+        }
+    }
+    0u8
+}
+
+priv fn cmd_get(mut c: CdpClient, opts: CliOptions) -> u8 needs { std.sys.Host, tls.Tls } fails { AppError } {
+    if opts.rest.len() < 2u64 {
+        std.sys.Stdio.eprintln("anoa: get needs text|html|value|attr|title|url")
+        return 2u8
+    }
+    let page: PageCtx = prepare_page(mut c, opts)?
+    let session: Option<str> = Option.Some(page.session.clone())
+    let kind: str = opts.rest[1].clone()
+    let target: str = if opts.rest.len() >= 3u64 { opts.rest[2].clone() } else { "" }
+    let attr: str = if opts.rest.len() >= 4u64 { opts.rest[3].clone() } else { "" }
+    let expr: str = "window.__anoa.get(${js_literal(kind)}, ${js_literal(target)}, ${js_literal(attr)})"
+    let result: std.json.Value = eval_value(mut c, session, expr)?
+    if json_str(result, "error") is .Some(err) {
+        fail AppError { message: err.clone() }
+    }
+    if json_get(result, "value") is .Some(value) {
+        if opts.json {
+            out_line(json_encode(value))
+        } else if value.is_null() {
+            out_line("")
+        } else {
+            out_line(value_to_text(value))
+        }
+    }
+    0u8
+}
+
+priv fn cmd_eval(mut c: CdpClient, opts: CliOptions) -> u8 needs { std.sys.Host, tls.Tls } fails { AppError } {
+    if opts.rest.len() < 2u64 {
+        std.sys.Stdio.eprintln("anoa: eval needs a JavaScript expression")
+        return 2u8
+    }
+    let page: PageCtx = prepare_page(mut c, opts)?
+    let session: Option<str> = Option.Some(page.session.clone())
+    let expr: str = opts.rest[1].clone()
+    let value: std.json.Value = eval_value(mut c, session, expr)?
+    if opts.json {
+        out_line(json_encode(value))
+    } else {
+        out_line(value_to_text(value))
+    }
+    0u8
+}
+
+priv fn cmd_click(mut c: CdpClient, opts: CliOptions) -> u8 needs { std.sys.Host, tls.Tls } fails { AppError } {
+    if opts.rest.len() < 2u64 {
+        std.sys.Stdio.eprintln("anoa: click needs a target")
+        return 2u8
+    }
+    let page: PageCtx = prepare_page(mut c, opts)?
+    let session: Option<str> = Option.Some(page.session.clone())
+    let target: str = opts.rest[1].clone()
+    let hit: std.json.Value = eval_value(mut c, session, "window.__anoa.hit(${js_literal(target)})")?
+    if !field_bool(hit, "ok", false) {
+        if field_bool(hit, "missing", false) {
+            fail AppError { message: "no element for ${target}" }
+        }
+        let cover: str = field_str(hit, "coveredBy", "another element")
+        fail AppError { message: "${target} is covered by ${cover}" }
+    }
+    let x: std.json.Value = json_get(hit, "x") ?? json_number(0u64)
+    let y: std.json.Value = json_get(hit, "y") ?? json_number(0u64)
+    let pressed: str = json_encode(json_object_of([
+        ("type", json_string("mousePressed")),
+        ("x", x.clone()),
+        ("y", y.clone()),
+        ("button", json_string("left")),
+        ("clickCount", json_number(1u64)),
+    ]))
+    let _ = CdpClient.call(mut c, "Input.dispatchMouseEvent", pressed, session)?
+    let released: str = json_encode(json_object_of([
+        ("type", json_string("mouseReleased")),
+        ("x", x.clone()),
+        ("y", y.clone()),
+        ("button", json_string("left")),
+        ("clickCount", json_number(1u64)),
+    ]))
+    let _ = CdpClient.call(mut c, "Input.dispatchMouseEvent", released, session)?
+    out_line("clicked ${target}")
+    0u8
+}
+
+priv fn cmd_fill(mut c: CdpClient, opts: CliOptions) -> u8 needs { std.sys.Host, tls.Tls } fails { AppError } {
+    if opts.rest.len() < 2u64 {
+        std.sys.Stdio.eprintln("anoa: fill needs a target")
+        return 2u8
+    }
+    let page: PageCtx = prepare_page(mut c, opts)?
+    let session: Option<str> = Option.Some(page.session.clone())
+    let target: str = opts.rest[1].clone()
+    let text: str = arg_str(opts.rest, 2u64, "")
+    let result: std.json.Value = eval_value(mut c, session, "window.__anoa.fill(${js_literal(target)}, ${js_literal(text)})")?
+    if result.as_str() is .Some(err) {
+        fail AppError { message: err.clone() }
+    }
+    if result.as_bool() == Option.Some(true) {
+        out_line("filled ${target}")
+    } else {
+        fail AppError { message: "fill failed for ${target}" }
+    }
+    0u8
+}
+
+priv fn cmd_type(mut c: CdpClient, opts: CliOptions) -> u8 needs { std.sys.Host, tls.Tls } fails { AppError } {
+    if opts.rest.len() < 2u64 {
+        std.sys.Stdio.eprintln("anoa: type needs text")
+        return 2u8
+    }
+    let page: PageCtx = prepare_page(mut c, opts)?
+    let session: Option<str> = Option.Some(page.session.clone())
+    let text: str = opts.rest[1].clone()
+    let params: str = json_encode(json_object_of([("text", json_string(text))]))
+    let _ = CdpClient.call(mut c, "Input.insertText", params, session)?
+    0u8
+}
+
+priv fn key_code(key: str) -> u64 {
+    if key == "Enter" { return 13u64 }
+    if key == "Tab" { return 9u64 }
+    if key == "Escape" || key == "Esc" { return 27u64 }
+    if key == "Backspace" { return 8u64 }
+    if key == "Delete" { return 46u64 }
+    if key == "ArrowLeft" { return 37u64 }
+    if key == "ArrowUp" { return 38u64 }
+    if key == "ArrowRight" { return 39u64 }
+    if key == "ArrowDown" { return 40u64 }
+    if key == "Home" { return 36u64 }
+    if key == "End" { return 35u64 }
+    if key == "PageUp" { return 33u64 }
+    if key == "PageDown" { return 34u64 }
+    if key == " " { return 32u64 }
+    0u64
+}
+
+priv fn key_text(key: str) -> str {
+    if key == "Enter" { return "\r" }
+    if key == "Tab" { return "\t" }
+    if key == " " { return " " }
+    if key.len() == 1u64 { return key.clone() }
+    ""
+}
+
+priv fn cmd_press(mut c: CdpClient, opts: CliOptions) -> u8 needs { std.sys.Host, tls.Tls } fails { AppError } {
+    if opts.rest.len() < 2u64 {
+        std.sys.Stdio.eprintln("anoa: press needs a key")
+        return 2u8
+    }
+    let page: PageCtx = prepare_page(mut c, opts)?
+    let session: Option<str> = Option.Some(page.session.clone())
+    let key: str = opts.rest[1].clone()
+    let vk: u64 = key_code(key)
+    let text: str = key_text(key)
+    let down_entries: Vec<(str, std.json.Value)> = [
+        ("type", json_string("keyDown")),
+        ("key", json_string(key)),
+        ("code", json_string(key)),
+        ("windowsVirtualKeyCode", json_number(vk)),
+        ("nativeVirtualKeyCode", json_number(vk)),
+        ("text", json_string(text)),
+    ]
+    let _ = CdpClient.call(mut c, "Input.dispatchKeyEvent", json_encode(json_object_of(down_entries)), session)?
+    let up_entries: Vec<(str, std.json.Value)> = [
+        ("type", json_string("keyUp")),
+        ("key", json_string(key)),
+        ("code", json_string(key)),
+        ("windowsVirtualKeyCode", json_number(vk)),
+        ("nativeVirtualKeyCode", json_number(vk)),
+    ]
+    let _ = CdpClient.call(mut c, "Input.dispatchKeyEvent", json_encode(json_object_of(up_entries)), session)?
+    0u8
+}
+
+priv fn cmd_scroll(mut c: CdpClient, opts: CliOptions) -> u8 needs { std.sys.Host, tls.Tls } fails { AppError } {
+    let page: PageCtx = prepare_page(mut c, opts)?
+    let session: Option<str> = Option.Some(page.session.clone())
+    let up: bool = has_token(opts.rest, "--up") && !has_token(opts.rest, "--down")
+    let by: u64 = if has_token(opts.rest, "--bottom") || has_token(opts.rest, "--top") {
+        0u64
+    } else {
+        let amount: u64 = 600u64
+        let i: u64 = 1u64
+        while i < opts.rest.len() {
+            if opts.rest[i] == "--by" && i + 1u64 < opts.rest.len() {
+                amount = parse_u64_opt(opts.rest[i + 1u64]) ?? 600u64
+            }
+            i += 1u64
+        }
+        amount
+    }
+    let expr: str = if has_token(opts.rest, "--top") {
+        "window.scrollTo(0, 0); ({x: 0, y: 0})"
+    } else if has_token(opts.rest, "--bottom") {
+        "window.scrollTo(0, document.body.scrollHeight); ({x: 0, y: 0})"
+    } else if up {
+        "window.__anoa.scroll(0, -${by})"
+    } else {
+        "window.__anoa.scroll(0, ${by})"
+    }
+    let result: std.json.Value = eval_value(mut c, session, expr)?
+    out_line("scroll x=${value_to_text(json_get(result, "x") ?? json_number(0u64))} y=${value_to_text(json_get(result, "y") ?? json_number(0u64))}")
+    0u8
+}
+
+priv fn cmd_tab(mut c: CdpClient, opts: CliOptions) -> u8 needs { std.sys.Host, tls.Tls } fails { AppError } {
+    if opts.rest.len() < 2u64 {
+        std.sys.Stdio.eprintln("anoa: tab needs new|list|select|close")
+        return 2u8
+    }
+    let sub: str = opts.rest[1].clone()
+    if sub == "list" {
+        let state: TabState = sync_state(mut c, opts.port)?
+        let _ = save_state(opts.port, state)
+        let rows: Vec<std.json.Value> = Vec.new()
+        let active_id: str = state.active.clone()
+        for pass in 0u64..2u64 {
+            for i in 0..state.tabs.len() {
+                let entry: TabEntry = state.tabs[i]
+                let is_active: bool = entry.target_id == active_id
+                if (pass == 0u64 && is_active) || (pass == 1u64 && !is_active) {
+                    rows.push(json_object_of([
+                        ("tab", json_string(entry.tab)),
+                        ("name", json_string(entry.name)),
+                        ("active", json_bool_value(is_active)),
+                        ("target_id", json_string(entry.target_id)),
+                    ]))
+                }
+            }
+        }
+        let arr: std.json.Value = json_array_of(rows)
+        if opts.json {
+            out_line(json_encode(arr))
+            return 0u8
+        }
+        let count: u64 = json_array_len(arr)
+        for i in 0..count {
+            if json_at(arr, i) is .Some(row) {
+                let marker: str = if field_bool(row, "active", false) { "*" } else { " " }
+                let name: str = field_str(row, "name", "")
+                if name.len() > 0u64 {
+                    out_line("${marker} ${field_str(row, "tab", "")}  ${name}")
+                } else {
+                    out_line("${marker} ${field_str(row, "tab", "")}")
+                }
+            }
+        }
+        return 0u8
+    }
+    if sub == "new" {
+        let state: TabState = sync_state(mut c, opts.port)?
+        let name: str = ""
+        let isolated: bool = false
+        let target_url: str = "about:blank"
+        let has_url: bool = false
+        let i: u64 = 2u64
+        while i < opts.rest.len() {
+            let arg: str = opts.rest[i].clone()
+            if arg == "--name" && i + 1u64 < opts.rest.len() {
+                name = opts.rest[i + 1u64].clone()
+                i += 2u64
+                continue
+            }
+            if arg == "--isolated" {
+                isolated = true
+                i += 1u64
+                continue
+            }
+            if arg == "--profile" && i + 1u64 < opts.rest.len() {
+                i += 2u64
+                continue
+            }
+            if !arg.starts_with("--") {
+                target_url = normalize_url(arg)
+                has_url = true
+            }
+            i += 1u64
+        }
+        let created: std.json.Value = if isolated {
+            let ctx_result: std.json.Value = CdpClient.call(mut c, "Target.createBrowserContext", "{}", Option.None)?
+            let ctx_id: str = field_str(ctx_result, "browserContextId", "")
+            let params: str = json_encode(json_object_of([
+                ("url", json_string(target_url)),
+                ("browserContextId", json_string(ctx_id)),
+            ]))
+            CdpClient.call(mut c, "Target.createTarget", params, Option.None)?
+        } else {
+            let params: str = json_encode(json_object_of([("url", json_string(target_url))]))
+            CdpClient.call(mut c, "Target.createTarget", params, Option.None)?
+        }
+        let target_id: str = field_str(created, "targetId", "")
+        if target_id.len() == 0u64 {
+            fail AppError { message: "browser did not create a tab" }
+        }
+        let prev_active: str = state.active.clone()
+        let tab_id: str = assign_tab(mut state, target_id.clone(), name)
+        if prev_active.len() > 0u64 && find_tab(state, prev_active).is_some() {
+            let _ = select_tab(mut state, prev_active)
+        }
+        let _ = save_state(opts.port, state)
+        if has_url {
+            let session_id: str = attach_page(mut c, target_id)?
+            let session: Option<str> = Option.Some(session_id)
+            let _ = wait_ready(mut c, session, target_url, 10_000u64)
+        }
+        if name.len() > 0u64 {
+            out_line(name)
+        } else {
+            out_line(tab_id)
+        }
+        return 0u8
+    }
+    if sub == "select" {
+        if opts.rest.len() < 3u64 {
+            std.sys.Stdio.eprintln("anoa: tab select needs an id or name")
+            return 2u8
+        }
+        let key: str = opts.rest[2].clone()
+        let state: TabState = sync_state(mut c, opts.port)?
+        let selected: bool = select_tab(mut state, key)
+        if !selected {
+            fail AppError { message: "no tab matching '${key}'" }
+        }
+        let _ = save_state(opts.port, state)
+        return 0u8
+    }
+    if sub == "close" {
+        if opts.rest.len() < 3u64 {
+            std.sys.Stdio.eprintln("anoa: tab close needs an id or name")
+            return 2u8
+        }
+        let key: str = opts.rest[2].clone()
+        let state: TabState = sync_state(mut c, opts.port)?
+        let entry: TabEntry = match find_tab(state, key) {
+            .Some(found) => found,
+            .None => fail AppError { message: "no tab matching '${key}'" },
+        }
+        if state.tabs.len() <= 1u64 {
+            fail AppError { message: "cannot close the only tab" }
+        }
+        let params: str = json_encode(json_object_of([("targetId", json_string(entry.target_id))]))
+        let _ = CdpClient.call(mut c, "Target.closeTarget", params, Option.None)?
+        let closed: bool = close_tab(mut state, key)
+        if !closed {
+            fail AppError { message: "could not close tab '${key}'" }
+        }
+        let _ = save_state(opts.port, state)
+        return 0u8
+    }
+    std.sys.Stdio.eprintln("anoa: unknown tab command '${sub}'")
+    2u8
+}
+
+priv fn cmd_cookies(mut c: CdpClient, opts: CliOptions) -> u8 needs { std.sys.Host, tls.Tls } fails { AppError } {
+    let page: PageCtx = prepare_page(mut c, opts)?
+    let session: Option<str> = Option.Some(page.session.clone())
+    let page_url: str = get_current_url(mut c, session)?
+    if opts.rest.len() >= 2u64 {
+        let sub: str = opts.rest[1].clone()
+        if sub == "clear" {
+            let _ = CdpClient.call(mut c, "Network.clearBrowserCookies", "{}", session)?
+            out_line("cookies cleared")
+            return 0u8
+        }
+        if sub == "set" {
+            if opts.rest.len() < 4u64 {
+                std.sys.Stdio.eprintln("anoa: cookies set needs a name and value")
+                return 2u8
+            }
+            let cookie_name: str = opts.rest[2].clone()
+            let cookie_value: str = opts.rest[3].clone()
+            let params: str = json_encode(json_object_of([
+                ("name", json_string(cookie_name)),
+                ("value", json_string(cookie_value)),
+                ("url", json_string(page_url)),
+            ]))
+            let _ = CdpClient.call(mut c, "Network.setCookie", params, session)?
+            out_line("set ${cookie_name}")
+            return 0u8
+        }
+        std.sys.Stdio.eprintln("anoa: unknown cookies command '${sub}'")
+        return 2u8
+    }
+    let params: str = if page_url.len() > 0u64 {
+        json_encode(json_object_of([("urls", json_array_of([json_string(page_url)]))]))
+    } else {
+        "{}"
+    }
+    let result: std.json.Value = CdpClient.call(mut c, "Network.getCookies", params, session)?
+    if opts.json {
+        let cookies: std.json.Value = json_get(result, "cookies") ?? json_array_of(Vec.new<std.json.Value>())
+        out_line(json_encode(cookies))
+        return 0u8
+    }
+    let cookies: std.json.Value = json_get(result, "cookies") ?? json_array_of(Vec.new<std.json.Value>())
+    let count: u64 = json_array_len(cookies)
+    if count == 0u64 {
+        out_line("no cookies")
+        return 0u8
+    }
+    for i in 0..count {
+        if json_at(cookies, i) is .Some(cookie) {
+            out_line("${field_str(cookie, "name", "")}=${field_str(cookie, "value", "")}")
+        }
+    }
+    0u8
+}
+
+priv fn cmd_storage(mut c: CdpClient, opts: CliOptions) -> u8 needs { std.sys.Host, tls.Tls } fails { AppError } {
+    if opts.rest.len() < 2u64 {
+        std.sys.Stdio.eprintln("anoa: storage needs local or session")
+        return 2u8
+    }
+    let page: PageCtx = prepare_page(mut c, opts)?
+    let session: Option<str> = Option.Some(page.session.clone())
+    let area: str = opts.rest[1].clone()
+    if area != "local" && area != "session" {
+        std.sys.Stdio.eprintln("anoa: storage area must be local or session")
+        return 2u8
+    }
+    let action: str = "list"
+    let key: str = ""
+    let value: str = ""
+    if opts.rest.len() >= 3u64 {
+        let verb: str = opts.rest[2].clone()
+        if verb == "clear" {
+            action = "clear"
+        } else if verb == "set" {
+            action = "set"
+            key = arg_str(opts.rest, 3u64, "")
+            value = arg_str(opts.rest, 4u64, "")
+        } else if verb == "remove" {
+            action = "remove"
+            key = arg_str(opts.rest, 3u64, "")
+        } else if verb == "get" {
+            if opts.rest.len() >= 4u64 {
+                action = "get"
+                key = opts.rest[3].clone()
+            } else {
+                action = "list"
+            }
+        } else {
+            action = "get"
+            key = verb
+        }
+    }
+    let key_js: str = if key.len() > 0u64 { js_literal(key) } else { "null" }
+    let value_js: str = if action == "set" { js_literal(value) } else { "null" }
+    let expr: str = "window.__anoa.storage(${js_literal(area)}, ${js_literal(action)}, ${key_js}, ${value_js})"
+    let result: std.json.Value = eval_value(mut c, session, expr)?
+    if json_str(result, "error") is .Some(err) {
+        fail AppError { message: err.clone() }
+    }
+    if action == "list" {
+        let count: u64 = field_u64(result, "count", 0u64)
+        if opts.json {
+            out_line(json_encode(result))
+        } else if count == 0u64 {
+            out_line("empty")
+        } else {
+            out_line(json_encode(json_get(result, "items") ?? json_null()))
+        }
+        return 0u8
+    }
+    if action == "get" {
+        if json_get(result, "value") is .Some(found) {
+            if opts.json {
+                out_line(json_encode(found))
+            } else if found.is_null() {
+                out_line("")
+            } else {
+                out_line(value_to_text(found))
+            }
+        } else if opts.json {
+            out_line(json_encode(result))
+        } else {
+            out_line("")
+        }
+        return 0u8
+    }
+    out_line("ok")
+    0u8
+}
+
+priv struct DevicePreset {
+    name: str,
+    width: u64,
+    height: u64,
+    scale: u64,
+}
+
+priv fn list_devices() -> Vec<DevicePreset> {
+    [
+        DevicePreset { name: "iphone-14", width: 390u64, height: 844u64, scale: 3u64 },
+        DevicePreset { name: "iphone-13", width: 390u64, height: 844u64, scale: 3u64 },
+        DevicePreset { name: "pixel-7", width: 412u64, height: 915u64, scale: 2u64 },
+        DevicePreset { name: "ipad-mini", width: 768u64, height: 1024u64, scale: 2u64 },
+        DevicePreset { name: "desktop", width: 1280u64, height: 800u64, scale: 1u64 },
+    ]
+}
+
+priv fn find_device(name: str) -> Option<DevicePreset> {
+    let devices: Vec<DevicePreset> = list_devices()
+    for i in 0..devices.len() {
+        let device: DevicePreset = devices[i]
+        if device.name == name {
+            return Option.Some(DevicePreset {
+                name: device.name.clone(),
+                width: device.width,
+                height: device.height,
+                scale: device.scale,
+            })
+        }
+    }
+    Option.None
+}
+
+priv fn parse_f64_opt(text: str) -> Option<f64> {
+    try {
+        Option.Some(std.num.parse_f64(text)?)
+    } catch {
+        std.Malformed { .. } => Option.None,
+    }
+}
+
+priv fn cmd_set(mut c: CdpClient, opts: CliOptions) -> u8 needs { std.sys.Host, tls.Tls } fails { AppError } {
+    if opts.rest.len() < 2u64 {
+        std.sys.Stdio.eprintln("anoa: set needs viewport|device|media|offline|geo|headers")
+        return 2u8
+    }
+    let sub: str = opts.rest[1].clone()
+    if sub == "device" && opts.rest.len() < 3u64 {
+        let devices: Vec<DevicePreset> = list_devices()
+        for i in 0..devices.len() {
+            let d: DevicePreset = devices[i]
+            out_line("${d.name}  ${d.width}x${d.height} @${d.scale}x")
+        }
+        return 0u8
+    }
+    let page: PageCtx = prepare_page(mut c, opts)?
+    let session: Option<str> = Option.Some(page.session.clone())
+    if sub == "viewport" {
+        if opts.rest.len() < 4u64 {
+            std.sys.Stdio.eprintln("anoa: set viewport needs width and height")
+            return 2u8
+        }
+        let width: u64 = match parse_u64_opt(opts.rest[2]) {
+            .Some(found) => found,
+            .None => {
+                std.sys.Stdio.eprintln("anoa: invalid viewport width")
+                return 2u8
+            },
+        }
+        let height: u64 = match parse_u64_opt(opts.rest[3]) {
+            .Some(found) => found,
+            .None => {
+                std.sys.Stdio.eprintln("anoa: invalid viewport height")
+                return 2u8
+            },
+        }
+        let scale: u64 = if opts.rest.len() >= 5u64 { parse_u64_opt(opts.rest[4]) ?? 1u64 } else { 1u64 }
+        let params: str = json_encode(json_object_of([
+            ("width", json_number(width)),
+            ("height", json_number(height)),
+            ("deviceScaleFactor", json_number(scale)),
+            ("mobile", json_bool_value(false)),
+        ]))
+        let _ = CdpClient.call(mut c, "Emulation.setDeviceMetricsOverride", params, session)?
+        out_line("viewport ${width}x${height}")
+        return 0u8
+    }
+    if sub == "device" {
+        let name: str = opts.rest[2].clone()
+        let device: DevicePreset = match find_device(name) {
+            .Some(found) => found,
+            .None => fail AppError { message: "no device '${name}'" },
+        }
+        let params: str = json_encode(json_object_of([
+            ("width", json_number(device.width)),
+            ("height", json_number(device.height)),
+            ("deviceScaleFactor", json_number(device.scale)),
+            ("mobile", json_bool_value(false)),
+        ]))
+        let _ = CdpClient.call(mut c, "Emulation.setDeviceMetricsOverride", params, session)?
+        let touch: str = json_encode(json_object_of([("enabled", json_bool_value(true))]))
+        let _ = CdpClient.call(mut c, "Emulation.setTouchEmulationEnabled", touch, session) catch {
+            AppError { .. } => json_null(),
+        }
+        out_line("device ${device.name}")
+        return 0u8
+    }
+    if sub == "media" {
+        if opts.rest.len() < 3u64 {
+            std.sys.Stdio.eprintln("anoa: set media needs dark or light")
+            return 2u8
+        }
+        let mode: str = opts.rest[2].clone()
+        if mode != "dark" && mode != "light" {
+            std.sys.Stdio.eprintln("anoa: set media needs dark or light")
+            return 2u8
+        }
+        let feature: std.json.Value = json_object_of([
+            ("name", json_string("prefers-color-scheme")),
+            ("value", json_string(mode)),
+        ])
+        let params: str = json_encode(json_object_of([("features", json_array_of([feature]))]))
+        let _ = CdpClient.call(mut c, "Emulation.setEmulatedMedia", params, session)?
+        let ov: PortOverrides = load_overrides(opts.port)
+        ov.media = mode.clone()
+        save_overrides(opts.port, ov)
+        out_line("media ${mode}")
+        return 0u8
+    }
+    if sub == "offline" {
+        let mode: str = arg_str(opts.rest, 2u64, "on")
+        let offline: bool = mode != "off"
+        let params: str = json_encode(json_object_of([
+            ("offline", json_bool_value(offline)),
+            ("latency", json_number(0u64)),
+            ("downloadThroughput", std.json.Value.from_i64(-1i64)),
+            ("uploadThroughput", std.json.Value.from_i64(-1i64)),
+        ]))
+        let _ = CdpClient.call(mut c, "Network.emulateNetworkConditions", params, session)?
+        let ov: PortOverrides = load_overrides(opts.port)
+        ov.offline = offline
+        ov.has_offline = true
+        save_overrides(opts.port, ov)
+        out_line(if offline { "offline on" } else { "offline off" })
+        return 0u8
+    }
+    if sub == "geo" {
+        if opts.rest.len() < 4u64 {
+            std.sys.Stdio.eprintln("anoa: set geo needs latitude and longitude")
+            return 2u8
+        }
+        let lat: f64 = match parse_f64_opt(opts.rest[2]) {
+            .Some(found) => found,
+            .None => {
+                std.sys.Stdio.eprintln("anoa: invalid latitude")
+                return 2u8
+            },
+        }
+        let lng: f64 = match parse_f64_opt(opts.rest[3]) {
+            .Some(found) => found,
+            .None => {
+                std.sys.Stdio.eprintln("anoa: invalid longitude")
+                return 2u8
+            },
+        }
+        let params: str = json_encode(json_object_of([
+            ("latitude", std.json.Value.from_f64(lat)),
+            ("longitude", std.json.Value.from_f64(lng)),
+            ("accuracy", json_number(1u64)),
+        ]))
+        let _ = CdpClient.call(mut c, "Emulation.setGeolocationOverride", params, session)?
+        let ov: PortOverrides = load_overrides(opts.port)
+        ov.has_geo = true
+        ov.lat = lat
+        ov.lng = lng
+        save_overrides(opts.port, ov)
+        out_line("geo ${lat} ${lng}")
+        return 0u8
+    }
+    if sub == "headers" {
+        if opts.rest.len() < 3u64 {
+            std.sys.Stdio.eprintln("anoa: set headers needs a JSON object")
+            return 2u8
+        }
+        let parsed: Option<std.json.Value> = parse_json(opts.rest[2])
+        match parsed {
+            .Some(headers) => {
+                let params: str = json_encode(json_object_of([("headers", headers)]))
+                let _ = CdpClient.call(mut c, "Network.setExtraHTTPHeaders", params, session)?
+                out_line("headers set")
+                return 0u8
+            },
+            .None => {
+                std.sys.Stdio.eprintln("anoa: set headers expects a JSON object")
+                return 2u8
+            },
+        }
+    }
+    std.sys.Stdio.eprintln("anoa: unknown set command '${sub}'")
+    2u8
+}
+
+priv fn cmd_console(mut c: CdpClient, opts: CliOptions) -> u8 needs { std.sys.Host, tls.Tls } fails { AppError } {
+    let page: PageCtx = prepare_page(mut c, opts)?
+    let session: Option<str> = Option.Some(page.session.clone())
+    let clear: bool = has_token(opts.rest, "--clear")
+    let level: str = ""
+    let i: u64 = 1u64
+    while i < opts.rest.len() {
+        if opts.rest[i] == "--level" && i + 1u64 < opts.rest.len() {
+            level = opts.rest[i + 1u64].clone()
+            i += 2u64
+            continue
+        }
+        i += 1u64
+    }
+    if clear {
+        let _ = eval_value(mut c, session, "window.__anoa.clearLogs()")?
+        out_line("console cleared")
+        return 0u8
+    }
+    let expr: str = if level.len() > 0u64 {
+        "window.__anoa.logs(${js_literal(level)})"
+    } else {
+        "window.__anoa.logs(null)"
+    }
+    let result: std.json.Value = eval_value(mut c, session, expr)?
+    if opts.json {
+        out_line(json_encode(json_get(result, "entries") ?? json_array_of(Vec.new<std.json.Value>())))
+        return 0u8
+    }
+    let count: u64 = field_u64(result, "count", 0u64)
+    if count == 0u64 {
+        out_line("nothing recorded")
+        return 0u8
+    }
+    let entries: std.json.Value = json_get(result, "entries") ?? json_array_of(Vec.new<std.json.Value>())
+    let total: u64 = json_array_len(entries)
+    for i in 0..total {
+        if json_at(entries, i) is .Some(entry) {
+            out_line("[${field_str(entry, "level", "log")}] ${field_str(entry, "text", "")}")
+        }
+    }
+    0u8
+}
+
+priv fn cmd_errors(mut c: CdpClient, opts: CliOptions) -> u8 needs { std.sys.Host, tls.Tls } fails { AppError } {
+    let page: PageCtx = prepare_page(mut c, opts)?
+    let session: Option<str> = Option.Some(page.session.clone())
+    if has_token(opts.rest, "--clear") {
+        let _ = eval_value(mut c, session, "window.__anoa.clearErrors()")?
+        out_line("errors cleared")
+        return 0u8
+    }
+    let result: std.json.Value = eval_value(mut c, session, "window.__anoa.errorsList()")?
+    if opts.json {
+        out_line(json_encode(json_get(result, "entries") ?? json_array_of(Vec.new<std.json.Value>())))
+        return 0u8
+    }
+    let count: u64 = field_u64(result, "count", 0u64)
+    if count == 0u64 {
+        out_line("no errors recorded")
+        return 0u8
+    }
+    let entries: std.json.Value = json_get(result, "entries") ?? json_array_of(Vec.new<std.json.Value>())
+    let total: u64 = json_array_len(entries)
+    for i in 0..total {
+        if json_at(entries, i) is .Some(entry) {
+            let text: str = field_str(entry, "text", "")
+            let source: str = field_str(entry, "source", "")
+            let line_no: u64 = field_u64(entry, "line", 0u64)
+            if source.len() > 0u64 {
+                out_line("${text} (${source}:${line_no})")
+            } else {
+                out_line(text)
+            }
+        }
+    }
+    0u8
+}
+
+priv fn cmd_network(mut c: CdpClient, opts: CliOptions) -> u8 needs { std.sys.Host, tls.Tls } fails { AppError } {
+    let page: PageCtx = prepare_page(mut c, opts)?
+    let session: Option<str> = Option.Some(page.session.clone())
+    if has_token(opts.rest, "--clear") {
+        let _ = eval_value(mut c, session, "window.__anoa.clearRequests()")?
+        out_line("network cleared")
+        return 0u8
+    }
+    let result: std.json.Value = eval_value(mut c, session, "window.__anoa.requests()")?
+    if opts.json {
+        out_line(json_encode(json_get(result, "entries") ?? json_array_of(Vec.new<std.json.Value>())))
+        return 0u8
+    }
+    let count: u64 = field_u64(result, "count", 0u64)
+    if count == 0u64 {
+        out_line("nothing recorded")
+        return 0u8
+    }
+    let entries: std.json.Value = json_get(result, "entries") ?? json_array_of(Vec.new<std.json.Value>())
+    let total: u64 = json_array_len(entries)
+    for i in 0..total {
+        if json_at(entries, i) is .Some(entry) {
+            let method: str = field_str(entry, "method", "")
+            let kind: str = field_str(entry, "kind", "")
+            let label: str = if method.len() > 0u64 {
+                method
+            } else if kind.len() > 0u64 {
+                kind
+            } else {
+                "GET"
+            }
+            let status: u64 = field_u64(entry, "status", 0u64)
+            out_line("${label} ${status} ${field_str(entry, "url", "")}")
+        }
+    }
+    0u8
+}
+
+priv fn write_capture_file(path: str, data_b64: str) -> bool needs { std.sys.Host } {
+    let decoded: Vec<u8> = try {
+        std.enc.base64_decode_vec(data_b64, std.enc.Base64.Standard)?
+    } catch {
+        std.Malformed { .. } => return false,
+    }
+    try {
+        std.sys.Fs.write_atomic(path, decoded)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+priv fn cmd_screenshot(mut c: CdpClient, opts: CliOptions) -> u8 needs { std.sys.Host, tls.Tls } fails { AppError } {
+    let page: PageCtx = prepare_page(mut c, opts)?
+    let session: Option<str> = Option.Some(page.session.clone())
+    let path: str = arg_str(opts.rest, 1u64, "screenshot.png")
+    let full: bool = has_token(opts.rest, "--full")
+    let params: str = json_encode(json_object_of([
+        ("format", json_string("png")),
+        ("fromSurface", json_bool_value(true)),
+        ("captureBeyondViewport", json_bool_value(full)),
+    ]))
+    let result: std.json.Value = CdpClient.call(mut c, "Page.captureScreenshot", params, session)?
+    let data: str = field_str(result, "data", "")
+    if data.len() == 0u64 {
+        fail AppError { message: "browser returned no screenshot data" }
+    }
+    if !write_capture_file(path, data) {
+        fail AppError { message: "could not write screenshot to ${path}" }
+    }
+    out_line("screenshot saved to ${path}")
+    0u8
+}
+
+priv fn cmd_pdf(mut c: CdpClient, opts: CliOptions) -> u8 needs { std.sys.Host, tls.Tls } fails { AppError } {
+    let page: PageCtx = prepare_page(mut c, opts)?
+    let session: Option<str> = Option.Some(page.session.clone())
+    let path: str = arg_str(opts.rest, 1u64, "page.pdf")
+    let params: str = json_encode(json_object_of([("printBackground", json_bool_value(true))]))
+    let result: std.json.Value = CdpClient.call(mut c, "Page.printToPDF", params, session)?
+    let data: str = field_str(result, "data", "")
+    if data.len() == 0u64 {
+        fail AppError { message: "browser returned no pdf data" }
+    }
+    if !write_capture_file(path, data) {
+        fail AppError { message: "could not write pdf to ${path}" }
+    }
+    out_line("pdf saved to ${path}")
+    0u8
+}
+
+priv fn run_exec(opts: CliOptions) -> u8 needs { std.sys.Host, http.Client, http.HostLookup, tls.Tls } {
+    let source: Option<str> = read_exec_source(opts)
+    let script: str = match source {
+        .Some(text) => text,
+        .None => return 1u8,
+    }
+    let lines: Vec<str> = script.lines()
+    for i in 0..lines.len() {
+        let trimmed: str = lines[i].trim().clone()
+        if trimmed.len() == 0u64 || trimmed.starts_with("#") {
+            continue
+        }
+        let tokens: Vec<str> = split_line(trimmed)
+        if tokens.len() == 0u64 {
+            continue
+        }
+        let combined: Vec<str> = Vec.new()
+        combined.push("--port")
+        combined.push("${opts.port}")
+        combined.push("--host")
+        combined.push(opts.host.clone())
+        if opts.token.len() > 0u64 {
+            combined.push("--token")
+            combined.push(opts.token.clone())
+        }
+        if opts.tab.len() > 0u64 {
+            combined.push("--tab")
+            combined.push(opts.tab.clone())
+        }
+        if opts.json {
+            combined.push("--json")
+        }
+        for j in 0..tokens.len() {
+            combined.push(tokens[j].clone())
+        }
+        let env_token: Option<str> = std.sys.Env.var("ANOA_TOKEN")
+        let parsed: Option<CliOptions> = parse_options(combined, env_token)
+        let code: u8 = match parsed {
+            .Some(next) => dispatch(next),
+            .None => 2u8,
+        }
+        if code != 0u8 {
+            std.sys.Stdio.eprintln("anoa: exec failed at line ${i + 1u64}")
+            return code
+        }
+    }
+    0u8
+}
+
+priv fn read_exec_source(opts: CliOptions) -> Option<str> needs { std.sys.Host } {
+    if opts.rest.len() < 2u64 || opts.rest[1] == "-" {
+        let bytes: std.bytes.Bytes = try {
+            std.sys.Stdio.read_all_bytes(std.u64.MAX)?
+        } catch {
+            std.sys.IoError { .. } => return Option.None,
+        }
+        return try {
+            Option.Some(bytes.to_str()?)
+        } catch {
+            std.Malformed { .. } => Option.None,
+        }
+    }
+    let path: str = opts.rest[1].clone()
+    try {
+        Option.Some(std.sys.Fs.read_text(path)?)
+    } catch {
+        std.sys.IoError { .. } | std.Malformed { .. } => Option.None,
+    }
+}
