@@ -418,7 +418,19 @@ priv fn try_eval_value(mut c: CdpClient, session: Option<str>, expr: str) -> Opt
     }
 }
 
+priv fn helper_present(mut c: CdpClient, session: Option<str>) -> bool needs { std.sys.Host, tls.Tls } {
+    match try_eval_value(mut c, session, "!!(window.__anoa && window.__anoa.v === 3)") {
+        .Some(value) => json_value_bool(value) ?? false,
+        .None => false,
+    }
+}
+
 priv fn install_helper(mut c: CdpClient, session: Option<str>) -> () needs { std.sys.Host, tls.Tls } fails { AppError } {
+    // The helper survives across separate command processes (it lives in the page),
+    // so skip re-sending the ~28 KB script once it is already installed.
+    if helper_present(mut c, session) {
+        return
+    }
     let _ = eval_raw(mut c, session, PAGE_HELPER_JS)?
 }
 
@@ -971,21 +983,45 @@ priv fn page_ready(mut c: CdpClient, session: Option<str>) -> bool needs { std.s
     }
 }
 
-priv fn wait_ready(mut c: CdpClient, session: Option<str>, expected: str, timeout_ms: u64) -> bool needs { std.sys.Host, tls.Tls } {
+priv fn nav_marker(mut c: CdpClient, session: Option<str>) -> str needs { std.sys.Host, tls.Tls } {
+    match try_eval_value(mut c, session, "String(performance.timeOrigin)") {
+        .Some(value) => value.as_str() ?? "",
+        .None => "",
+    }
+}
+
+priv fn wait_ready(mut c: CdpClient, session: Option<str>, expected: str, prev_doc: str, timeout_ms: u64) -> bool needs { std.sys.Host, tls.Tls } {
     let start: u64 = std.sys.Clock.now()
     let deadline: u64 = start + timeout_ms * 1_000_000u64
+    // Adaptive poll: start sub-millisecond and double up to 8 ms, so a fast
+    // local load completes almost immediately while a slow page does not spin.
+    let wait_ns: u64 = 500_000u64
     loop {
-        if page_ready(mut c, session) {
-            let current: str = option_str(try_eval_value(mut c, session, "location.href"))
-            if url_matches(current, expected) {
-                return true
-            }
+        // One round-trip reads readiness, URL, and a per-document marker.
+        // `performance.timeOrigin` changes on every real navigation, so a
+        // same-URL reload cannot be mistaken for the still-complete old doc.
+        match try_eval_value(mut c, session, "({r: document.readyState, h: location.href, t: String(performance.timeOrigin)})") {
+            .Some(value) => {
+                let ready: str = json_str(value, "r") ?? ""
+                let href: str = json_str(value, "h") ?? ""
+                let stamp: str = json_str(value, "t") ?? ""
+                let fresh: bool = prev_doc.len() == 0u64 || stamp != prev_doc
+                if fresh && ready == "complete" && url_matches(href, expected) {
+                    return true
+                }
+            },
+            .None => (),
         }
         let now: u64 = std.sys.Clock.now()
         if now >= deadline {
             return false
         }
-        std.sys.Clock.sleep(std.time.millis(40))
+        let remaining: u64 = deadline - now
+        let sleep_for: u64 = if wait_ns < remaining { wait_ns } else { remaining }
+        std.sys.Clock.sleep(std.time.nanos(sleep_for))
+        if wait_ns < 8_000_000u64 {
+            wait_ns = if wait_ns < 4_000_000u64 { wait_ns * 2u64 } else { 8_000_000u64 }
+        }
     }
 }
 
@@ -1010,12 +1046,12 @@ priv fn cmd_navigate(mut c: CdpClient, opts: CliOptions) -> u8 needs { std.sys.H
         }
         let target_url: str = normalize_url(opts.rest[1].clone())
         let before_url: str = get_current_url(mut c, session)?
+        // When re-opening the URL we are already on, remember this document so
+        // the wait below cannot be satisfied by the still-complete old page.
+        let prev_doc: str = if before_url == target_url { nav_marker(mut c, session) } else { "" }
         let nav_expr: str = "location.href = ${js_literal(target_url.clone())}; 'navigating'"
         let _ = eval_value(mut c, session, nav_expr)?
-        if before_url == target_url {
-            sleep_ms(120u64)
-        }
-        let loaded: bool = wait_ready(mut c, session, target_url.clone(), 15_000u64)
+        let loaded: bool = wait_ready(mut c, session, target_url.clone(), prev_doc, 15_000u64)
         if !loaded {
             fail AppError { message: "timed out waiting for ${target_url} to load" }
         }
@@ -1036,17 +1072,17 @@ priv fn cmd_navigate(mut c: CdpClient, opts: CliOptions) -> u8 needs { std.sys.H
             if now >= deadline {
                 break
             }
-            std.sys.Clock.sleep(std.time.millis(40))
+            std.sys.Clock.sleep(std.time.nanos(2_000_000u64))
         }
         if !changed {
             fail AppError { message: "history navigation did not change the page" }
         }
     } else {
         let before: str = get_current_url(mut c, session)?
+        let prev_doc: str = nav_marker(mut c, session)
         let params: str = json_encode(json_object_of([("ignoreCache", json_bool_value(true))]))
         let _ = CdpClient.call(mut c, "Page.reload", params, session)?
-        std.sys.Clock.sleep(std.time.millis(120))
-        let loaded: bool = wait_ready(mut c, session, before, 15_000u64)
+        let loaded: bool = wait_ready(mut c, session, before, prev_doc, 15_000u64)
         if !loaded {
             fail AppError { message: "timed out waiting for reload" }
         }
@@ -1629,7 +1665,7 @@ priv fn cmd_tab(mut c: CdpClient, opts: CliOptions) -> u8 needs { std.sys.Host, 
         if has_url {
             let session_id: str = attach_page(mut c, target_id)?
             let session: Option<str> = Option.Some(session_id)
-            let _ = wait_ready(mut c, session, target_url, 10_000u64)
+            let _ = wait_ready(mut c, session, target_url, "", 10_000u64)
         }
         if name.len() > 0u64 {
             out_line(name)
