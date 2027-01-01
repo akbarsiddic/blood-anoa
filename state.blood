@@ -1,0 +1,271 @@
+/// Shared error type and per-port tab state persisted under the anoa clone data directory.
+namespace anoa_clone
+
+/// Application-level error surfaced as a printable message.
+pub struct AppError {
+    pub message: str,
+}
+
+/// Builds an [[AppError]] from `message`.
+pub fn AppError.new(message: str) -> AppError {
+    AppError { message: message.clone() }
+}
+
+impl std.Show for AppError {
+    fn show(x: Self, mut s: str) {
+        s.push(x.message)
+    }
+}
+
+/// One browser target's stable tab id and optional user-given name.
+pub struct TabEntry {
+    pub target_id: str,
+    pub tab: str,
+    pub name: str = "",
+}
+
+/// Per-port tab mapping plus the currently active target id.
+pub struct TabState {
+    pub active: str = "",
+    pub tabs: Vec<TabEntry> = [],
+}
+
+/// Path for `port`'s state file inside `data_dir`.
+pub fn state_path_in(data_dir: str, port: u16) -> str {
+    "${data_dir}/port-${port}.json"
+}
+
+/// Path for `port`'s state file inside the default data directory.
+pub fn state_path(port: u16) -> str needs { std.sys.Env } {
+    state_path_in(default_data_dir(), port)
+}
+
+/// Index of the entry matching a target id, tab id (`t1`), or non-empty name.
+priv fn tab_index(state: TabState, key: str) -> Option<u64> {
+    for i in 0..state.tabs.len() {
+        let entry: TabEntry = state.tabs[i]
+        if entry.target_id == key || entry.tab == key {
+            return Option.Some(i)
+        }
+        if entry.name.len() > 0u64 && entry.name == key {
+            return Option.Some(i)
+        }
+    }
+    Option.None
+}
+
+priv fn tab_number(tab: str) -> u64 {
+    if tab.len() < 2u64 || tab.byte(0u64) != 't' {
+        return 0u64
+    }
+    try {
+        std.num.parse_u64(tab[1u64..tab.len()])?
+    } catch {
+        std.Malformed { .. } | std.Overflow { .. } => 0u64,
+    }
+}
+
+priv fn next_tab_number(state: TabState) -> u64 {
+    let highest: u64 = 0u64
+    for i in 0..state.tabs.len() {
+        let n: u64 = tab_number(state.tabs[i].tab)
+        if n > highest {
+            highest = n
+        }
+    }
+    highest + 1u64
+}
+
+/// Assigns or renames the entry for `target_id`, returning its stable tab id.
+///
+/// A newly assigned target becomes active; renaming an existing target leaves the active
+/// tab unchanged.
+pub fn TabState.assign(mut state: TabState, target_id: str, name: str) -> str {
+    if tab_index(state, target_id) is .Some(index) {
+        if name.len() > 0u64 {
+            state.tabs[index].name = name.clone()
+        }
+        return state.tabs[index].tab.clone()
+    }
+    let n: u64 = next_tab_number(state)
+    let tab: str = "t${n}"
+    state.tabs.push(TabEntry {
+        target_id: target_id.clone(),
+        tab: tab.clone(),
+        name: name.clone(),
+    })
+    state.active = target_id.clone()
+    tab
+}
+
+/// Assigns or renames `target_id` in `state`, returning its tab id.
+pub fn assign_tab(mut state: TabState, target_id: str, name: str) -> str {
+    state.assign(target_id, name)
+}
+
+/// Selects the entry matching `key` as the active tab.
+pub fn TabState.select(mut state: TabState, key: str) -> bool {
+    match tab_index(state, key) {
+        .Some(index) => {
+            state.active = state.tabs[index].target_id.clone()
+            true
+        },
+        .None => false,
+    }
+}
+
+/// Selects the tab matching a target id, tab id, or name.
+pub fn select_tab(mut state: TabState, key: str) -> bool {
+    state.select(key)
+}
+
+/// Removes the entry matching `key`; closing the active tab selects the last remaining one.
+pub fn TabState.close(mut state: TabState, key: str) -> bool {
+    let index: u64 = match tab_index(state, key) {
+        .Some(found) => found,
+        .None => return false,
+    }
+    let removed: TabEntry = try {
+        state.tabs.remove(index)?
+    } catch {
+        std.NotFound {} => return false,
+    }
+    if state.active == removed.target_id {
+        if state.tabs.len() == 0u64 {
+            state.active = ""
+        } else {
+            state.active = state.tabs[state.tabs.len() - 1u64].target_id.clone()
+        }
+    }
+    true
+}
+
+/// Removes the tab matching a target id, tab id, or name.
+pub fn close_tab(mut state: TabState, key: str) -> bool {
+    state.close(key)
+}
+
+/// Returns the active target id when one is selected.
+pub fn active_target(state: TabState) -> Option<str> {
+    if state.active.len() == 0u64 {
+        Option.None
+    } else {
+        Option.Some(state.active.clone())
+    }
+}
+
+/// Finds an entry by target id, tab id, or name.
+pub fn find_tab(state: TabState, key: str) -> Option<TabEntry> {
+    match tab_index(state, key) {
+        .Some(index) => Option.Some(state.tabs[index].clone()),
+        .None => Option.None,
+    }
+}
+
+/// Parses a persisted `{active, tabs: {targetId: {tab, name}}}` document, tolerating bad fields.
+pub fn state_from_json(value: std.json.Value) -> TabState {
+    let state: TabState = TabState {}
+    if !value.is_object() {
+        return state
+    }
+    if json_str(value, "active") is .Some(active) {
+        state.active = active
+    }
+    let tabs_source: Option<std.json.Value> = match json_get(value, "tabs") {
+        .Some(tabs) => if tabs.is_object() { Option.Some(tabs) } else { Option.None },
+        .None => Option.Some(value.clone()),
+    }
+    if tabs_source is .Some(tabs_value) {
+        match tabs_value {
+            std.json.Value.Object { keys, values } => {
+                let count: u64 = std.num.min<u64>(keys.len(), values.len())
+                for i in 0..count {
+                    let target_id: str = keys.get(i).clone()
+                    if target_id == "active" {
+                        continue
+                    }
+                    let meta: std.json.Value = values.get(i).clone()
+                    if !meta.is_object() {
+                        continue
+                    }
+                    let tab_opt: Option<str> = json_str(meta, "tab")
+                    if tab_opt is .Some(tab_id) && tab_id.len() > 0u64 {
+                        let name: str = json_str(meta, "name") ?? ""
+                        state.tabs.push(TabEntry {
+                            target_id,
+                            tab: tab_id,
+                            name,
+                        })
+                    }
+                }
+            },
+            _ => (),
+        }
+    }
+    let active_valid: bool = state.active.len() > 0u64 && tab_index(state, state.active) is .Some { .. }
+    if !active_valid {
+        if state.tabs.len() > 0u64 {
+            state.active = state.tabs[0u64].target_id.clone()
+        } else {
+            state.active = ""
+        }
+    }
+    state
+}
+
+/// Serializes `state` as `{active, tabs: {targetId: {tab, name}}}`.
+pub fn state_to_json(state: TabState) -> std.json.Value {
+    let tabs: std.json.ObjectBuilder = std.json.object()
+    for i in 0..state.tabs.len() {
+        let meta: std.json.ObjectBuilder = std.json.object()
+        meta.push("tab", json_string(state.tabs[i].tab))
+        meta.push("name", json_string(state.tabs[i].name))
+        tabs.push(state.tabs[i].target_id.clone(), meta.finish())
+    }
+    let root: std.json.ObjectBuilder = std.json.object()
+    root.push("active", json_string(state.active))
+    root.push("tabs", tabs.finish())
+    root.finish()
+}
+
+/// Loads state from an explicit path using the active filesystem layer.
+pub fn load_state_path(path: str) -> TabState needs { std.sys.Fs } {
+    let raw: str = try {
+        std.sys.Fs.read_text(path)?
+    } catch {
+        std.sys.IoError { .. } | std.Malformed { .. } => return TabState {},
+    }
+    match json_parse(raw) {
+        .Some(value) => state_from_json(value),
+        .None => TabState {},
+    }
+}
+
+/// Saves state to an explicit path using the active filesystem layer.
+pub fn save_state_path(path: str, state: TabState) -> bool needs { std.sys.Fs } {
+    let raw: str = state_to_json(state).encode()
+    try {
+        std.sys.write_text(path, raw)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+/// Loads `port`'s persisted state, returning an empty state when missing or corrupt.
+pub fn load_state(port: u16) -> TabState needs { std.sys.Env, std.sys.Fs } {
+    let path: str = state_path(port)
+    load_state_path(path)
+}
+
+/// Persists `port`'s state atomically, returning whether the write succeeded.
+pub fn save_state(port: u16, state: TabState) -> bool needs { std.sys.Env, std.sys.Fs } {
+    let dir: str = default_data_dir()
+    let path: str = state_path_in(dir, port)
+    try {
+        std.sys.Fs.make_dir_all(dir)?
+    } catch {
+        std.sys.IoError { .. } => return false,
+    }
+    save_state_path(path, state)
+}

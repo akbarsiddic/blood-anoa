@@ -1,0 +1,134 @@
+/// Chromium launch helpers and readiness polling for the anoa clone.
+namespace anoa_clone
+
+priv const PLAYWRIGHT_CHROME: str = "/home/ubuntu/.cache/ms-playwright/chromium-1194/chrome-linux/chrome"
+
+priv fn path_exists(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.exists(path)?
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+/// Locates a usable Chromium/Chrome binary: `$ANOA_CHROME`, then the Playwright cache,
+/// then `/usr/bin/chromium`, then `/usr/bin/google-chrome`.
+pub fn chrome_path() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    if std.sys.Env.var("ANOA_CHROME") is .Some(override_path) {
+        if override_path.len() > 0u64 && path_exists(override_path) {
+            return Option.Some(override_path.clone())
+        }
+    }
+    let candidates: [str; 3] = [
+        PLAYWRIGHT_CHROME,
+        "/usr/bin/chromium",
+        "/usr/bin/google-chrome",
+    ]
+    for i in 0..candidates.len() {
+        if path_exists(candidates[i]) {
+            return Option.Some(candidates[i].clone())
+        }
+    }
+    Option.None
+}
+
+/// Data directory for the clone's persistent profile and per-port state.
+pub fn default_data_dir() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("HOME") is .Some(home) {
+        if home.len() > 0u64 {
+            return "${home}/.local/share/anoa-clone/v2"
+        }
+    }
+    ".local/share/anoa-clone/v2"
+}
+
+priv fn exit_code(status: std.sys.Exit) -> u8 {
+    match status {
+        std.sys.Exit.Code { code } => code,
+        std.sys.Exit.Signal { .. } | std.sys.Exit.Unknown => 1u8,
+    }
+}
+
+/// Runs Chromium in the foreground with its stdio inherited and returns its exit status.
+pub fn run_chrome(host: str, port: u16, user_data_dir: str, headless: bool) -> u8 needs { std.sys.Host } {
+    let chrome: str = match chrome_path() {
+        .Some(found) => found,
+        .None => {
+            std.sys.Stdio.eprintln("anoa: no Chromium or Chrome binary found (set ANOA_CHROME)")
+            return 127u8
+        },
+    }
+    if user_data_dir.len() > 0u64 {
+        try {
+            std.sys.Fs.make_dir_all(user_data_dir)?
+        } catch {
+            std.sys.IoError { kind, path } => {
+                let err: std.sys.IoError = std.sys.IoError { kind, path }
+                let msg: str = "anoa: cannot create user data directory: "
+                err.show(mut msg)
+                std.sys.Stdio.eprintln(msg)
+                return 1u8
+            },
+        }
+    }
+    let cmd: std.sys.Command = std.sys.command(chrome)
+    if headless {
+        std.sys.arg(mut cmd, "--headless=new")
+    }
+    std.sys.arg(mut cmd, "--no-sandbox")
+    std.sys.arg(mut cmd, "--disable-gpu")
+    std.sys.arg(mut cmd, "--remote-debugging-port=${port}")
+    if host != "127.0.0.1" && host != "localhost" && host.len() > 0u64 {
+        std.sys.arg(mut cmd, "--remote-debugging-address=${host}")
+    }
+    std.sys.arg(mut cmd, "--remote-allow-origins=*")
+    std.sys.arg(mut cmd, "--user-data-dir=${user_data_dir}")
+    std.sys.arg(mut cmd, "--no-first-run")
+    std.sys.arg(mut cmd, "--no-default-browser-check")
+    std.sys.arg(mut cmd, "--window-size=1280,800")
+    std.sys.arg(mut cmd, "about:blank")
+    cmd.stdout = std.sys.Stream.Inherit
+    cmd.stderr = std.sys.Stream.Inherit
+    try {
+        let out: std.sys.Output = std.sys.Process.run(cmd)?
+        exit_code(out.status)
+    } catch {
+        std.sys.Nonzero { output } => exit_code(output.status),
+        std.sys.IoError { kind, path } => {
+            let err: std.sys.IoError = std.sys.IoError { kind, path }
+            let msg: str = "anoa: failed to launch Chrome: "
+            err.show(mut msg)
+            std.sys.Stdio.eprintln(msg)
+            1u8
+        },
+    }
+}
+
+/// Polls `/json/version` until the browser answers or `timeout_ms` elapses, printing the
+/// DevTools listening line once it is ready.
+pub fn browser_wait_ready(host: str, port: u16, timeout_ms: u64) -> bool needs { std.sys.Clock, std.sys.Stdio, http.Client } {
+    let budget_ns: u64 = if timeout_ms > 18_446_744_073_709u64 {
+        std.u64.MAX
+    } else {
+        timeout_ms * 1_000_000u64
+    }
+    let start: u64 = std.sys.Clock.now()
+    let deadline: u64 = start + budget_ns
+    loop {
+        if browser_ws_url_with_client(host, port, Option.None) is .Some(ws_url) {
+            std.sys.Stdio.eprintln("DevTools listening on $ws_url")
+            return true
+        }
+        let now: u64 = std.sys.Clock.now()
+        if now >= deadline {
+            return false
+        }
+        let remaining_ms: u64 = (deadline - now) / 1_000_000u64
+        let wait_ms: u64 = if remaining_ms < 100u64 { remaining_ms } else { 100u64 }
+        if wait_ms > 0u64 {
+            std.sys.Clock.sleep(std.time.millis(wait_ms.to_i64()))
+        } else {
+            std.sys.Clock.sleep(std.time.millis(1))
+        }
+    }
+}

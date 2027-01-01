@@ -1,0 +1,245 @@
+/// Chrome DevTools Protocol discovery and WebSocket client for the anoa clone.
+namespace anoa_clone
+
+priv fn dial_host(host: str) -> str {
+    if host == "localhost" {
+        "127.0.0.1"
+    } else {
+        host.clone()
+    }
+}
+
+priv fn normalize_ws_url(url: str) -> str {
+    if url.starts_with("ws://localhost:") {
+        return "ws://127.0.0.1:${url[15u64..url.len()]}"
+    }
+    url.clone()
+}
+
+priv fn cdp_get_with_client(
+    host: str,
+    port: u16,
+    path: str,
+    token: Option<str>,
+) -> Option<str> needs { http.Client } {
+    let url: str = "http://${dial_host(host)}:${port}${path}"
+    let initial: http.ClientRequest = http.ClientRequest.get(url)
+    let request: http.ClientRequest = match token {
+        .Some(secret) => {
+            if secret.len() == 0u64 {
+                initial
+            } else {
+                let header: str = "Bearer ${secret}"
+                try {
+                    initial.with_header("Authorization", header)?
+                } catch {
+                    err => {
+                        let _ = err
+                        return Option.None
+                    },
+                }
+            }
+        },
+        .None => initial,
+    }
+    let response: http.ClientResponse = try {
+        http.Client.execute(request)?
+    } catch {
+        http.ClientError.Request { .. } | http.ClientError.Response { .. } => return Option.None,
+    }
+    if !response.is_ok() {
+        return Option.None
+    }
+    try {
+        Option.Some(response.text()?)
+    } catch {
+        http.ClientError.Request { .. } | http.ClientError.Response { .. } => Option.None,
+    }
+}
+
+/// Fetches and parses one discovery endpoint, requiring the `http.Client` layer to be provided.
+pub fn browser_json_with_client(
+    host: str,
+    port: u16,
+    path: str,
+    token: Option<str>,
+) -> Option<std.json.Value> needs { http.Client } {
+    match cdp_get_with_client(host, port, path, token) {
+        .Some(body) => json_parse(body),
+        .None => Option.None,
+    }
+}
+
+/// Discovers the browser WebSocket URL from `/json/version`, requiring `http.Client`.
+pub fn browser_ws_url_with_client(host: str, port: u16, token: Option<str>) -> Option<str> needs { http.Client } {
+    let document: std.json.Value = match browser_json_with_client(host, port, "/json/version", token) {
+        .Some(value) => value,
+        .None => return Option.None,
+    }
+    match json_str(document, "webSocketDebuggerUrl") {
+        .Some(url) if url.len() > 0u64 => Option.Some(normalize_ws_url(url)),
+        _ => Option.None,
+    }
+}
+
+/// Discovers the browser WebSocket URL via HTTP GET `http://host:port/json/version`.
+pub fn browser_ws_url(host: str, port: u16, token: Option<str>) -> Option<str> needs { http.Client } {
+    browser_ws_url_with_client(host, port, token)
+}
+
+/// Lists page targets from `/json/list` as JSON values.
+pub fn list_targets(host: str, port: u16, token: Option<str>) -> Vec<std.json.Value> needs { http.Client } {
+    let document: Option<std.json.Value> = browser_json_with_client(host, port, "/json/list", token)
+    match document {
+        .Some(value) => match json_array(value) {
+            .Some(items) => items,
+            .None => Vec.new<std.json.Value>(),
+        },
+        .None => Vec.new<std.json.Value>(),
+    }
+}
+
+/// A live CDP WebSocket client with incrementing request ids.
+pub struct CdpClient {
+    priv ws: http.WsConn,
+    priv next_id: u64 = 0u64,
+    pub timeout_ms: u64 = 30_000u64,
+}
+
+/// Connects to a running browser's browser-level CDP WebSocket at `host:port`.
+pub fn CdpClient.connect(host: str, port: u16, token: Option<str>) -> CdpClient
+    needs {
+        http.Client,
+        std.sys.Net,
+        std.sys.Poll,
+        std.sys.Clock,
+        std.sys.Random,
+        std.sys.TlsRoots,
+        http.HostLookup,
+        tls.Tls,
+    }
+    fails { AppError } {
+    let ws_url: str = match browser_ws_url(host, port, token) {
+        .Some(url) => url,
+        .None => fail AppError { message: "could not discover CDP WebSocket URL at ${host}:${port}" },
+    }
+    let config: http.WsDialConfig = http.WsDialConfig {
+        allow_insecure: true,
+        allow_private_ips: true,
+        connect_timeout_ms: 5_000u64,
+    }
+    let ws: http.WsConn = try {
+        if token is .Some(secret) {
+            http.WsConn.connect(
+                ws_url,
+                [("Origin", "http://localhost"), ("Authorization", "Bearer ${secret}")],
+                Option.None,
+                config,
+            )?
+        } else {
+            http.WsConn.connect(
+                ws_url,
+                [("Origin", "http://localhost")],
+                Option.None,
+                config,
+            )?
+        }
+    } catch {
+        err => {
+            let message: str = "CDP WebSocket handshake failed: "
+            err.show(mut message)
+            fail AppError { message }
+        },
+    }
+    CdpClient { ws, next_id: 0u64, timeout_ms: 30_000u64 }
+}
+
+/// Calls one CDP method, ignoring events until the matching `id` reply arrives.
+///
+/// `params` is raw JSON text; an empty string is treated as `{}`. CDP `error` replies fail
+/// with an [[AppError]] carrying the protocol message.
+pub fn CdpClient.call(
+    mut c: CdpClient,
+    method: str,
+    params: str,
+    session: Option<str>,
+) -> std.json.Value
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
+    fails { AppError } {
+    let params_value: std.json.Value = if params.trim().len() == 0u64 {
+        std.json.object().finish()
+    } else {
+        match json_parse(params) {
+            .Some(parsed) => parsed,
+            .None => fail AppError { message: "invalid JSON params for CDP method ${method}" },
+        }
+    }
+    c.next_id += 1u64
+    let id: u64 = c.next_id
+    let request: std.json.ObjectBuilder = std.json.object()
+    request.push("id", std.json.Value.from_u64(id))
+    request.push("method", json_string(method))
+    request.push("params", params_value)
+    if session is .Some(session_id) {
+        request.push("sessionId", json_string(session_id))
+    }
+    let frame: str = request.finish().encode()
+    let deadline: u64 = std.sys.Clock.now() + c.timeout_ms * 1_000_000u64
+    try {
+        c.ws.send_text(frame, deadline)?
+    } catch {
+        err => {
+            let message: str = "CDP send failed: "
+            err.show(mut message)
+            fail AppError { message }
+        },
+    }
+    loop {
+        let next: Option<http.WsEvent> = try {
+            c.ws.next_event(deadline)?
+        } catch {
+            err => {
+                let message: str = "CDP receive failed: "
+                err.show(mut message)
+                fail AppError { message }
+            },
+        }
+        let event: http.WsEvent = match next {
+            .Some(found) => found,
+            .None => fail AppError { message: "CDP WebSocket closed before reply to id ${id}" },
+        }
+        match move event {
+            http.WsEvent.Message(http.WsMessage.Text(text)) => {
+                if json_parse(text) is .Some(reply) {
+                    if json_u64(reply, "id") is .Some(reply_id) && reply_id == id {
+                        if json_get(reply, "error") is .Some(error_value) {
+                            let message: str = "CDP ${method} failed: "
+                            if json_str(error_value, "message") is .Some(detail) {
+                                message.push(detail)
+                            } else {
+                                message.push(json_encode(error_value))
+                            }
+                            fail AppError { message }
+                        }
+                        if json_get(reply, "result") is .Some(result) {
+                            return result
+                        }
+                        return std.json.Value.Null
+                    }
+                }
+            },
+            http.WsEvent.Closed(_) => fail AppError { message: "CDP WebSocket closed before reply to id ${id}" },
+            http.WsEvent.Opened { .. }
+                | http.WsEvent.Ping(_)
+                | http.WsEvent.Pong(_)
+                | http.WsEvent.Message(http.WsMessage.Binary(_)) => (),
+        }
+    }
+}
+
+/// Closes the CDP WebSocket with a normal close handshake.
+pub fn CdpClient.close(move c: CdpClient)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } {
+    let CdpClient { ws, .. } = move c
+    ws.close(http.WsClose.normal(), 1_000u64)
+}
