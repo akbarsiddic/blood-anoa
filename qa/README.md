@@ -59,3 +59,13 @@ fail-fast line numbering; and `close` stopping the browser followed by
 The full suite passes (`47 passed, 0 failed`) against the integrated CLI
 binary. Re-run it after any change to `main.blood`, `cli.blood`, or the core
 modules.
+
+## Benchmark
+
+`qa/benchmark.mjs` compares the Blood clone against the upstream C++ `anoa`
+(process-startup and browser-attached command latency). Results are rendered
+by `qa/benchmark-report.html`. Point it at the upstream binary explicitly:
+
+```sh
+UPSTREAM_BIN=/path/to/anoa node qa/benchmark.mjs
+```

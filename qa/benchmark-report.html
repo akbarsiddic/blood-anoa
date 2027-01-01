@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>anoa clone (Blood) vs anoa (C++) — benchmark</title>
+<style>
+  :root { font-family: var(--font-sans, system-ui, sans-serif); }
+  body { margin: 0; color: var(--foreground); }
+  .wrap { max-width: 700px; padding: 4px 0 16px; }
+  h2 { font-size: 19px; margin: 18px 0 4px; letter-spacing: -0.01em; }
+  .sub { color: var(--muted); font-size: 13px; line-height: 1.5; margin: 0 0 14px; }
+  .legend { display: flex; gap: 16px; font-size: 12.5px; margin: 8px 0 6px; }
+  .legend .sw { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; }
+  .c-clone { background: var(--chart-1); }
+  .c-up { background: var(--chart-3); }
+  .axis { display: flex; justify-content: space-between; color: var(--muted); font-size: 10.5px; padding: 4px 0 2px; }
+  .row { display: grid; grid-template-columns: 110px 1fr; gap: 8px; align-items: center; margin: 3px 0; }
+  .row .name { font-size: 12.5px; color: var(--foreground); text-align: right; padding-right: 8px; }
+  .bars { position: relative; height: 30px; }
+  .bar { position: absolute; height: 13px; border-radius: 3px; font-size: 10px; line-height: 13px; color: #fff; text-align: right; padding-right: 4px; white-space: nowrap; }
+  .bar.up { top: 15px; color: var(--foreground); text-align: left; padding-left: 4px; border: 1px solid var(--border); }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; margin-top: 12px; }
+  th, td { text-align: right; padding: 6px 8px; border-bottom: 1px solid var(--border); }
+  th:first-child, td:first-child { text-align: left; }
+  td.better { color: var(--success); font-weight: 600; }
+  .notes { margin-top: 18px; color: var(--muted); font-size: 12.5px; line-height: 1.6; }
+  .notes b { color: var(--foreground); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h2>anoa-clone (Blood) vs anoa (C++) — command latency</h2>
+  <p class="sub">Median wall-clock per single CLI invocation, identical argv, one harness. Lower is better. Log x-axis (1 → 200 ms).</p>
+  <div class="legend">
+    <span><span class="sw c-clone"></span>clone · Blood, headless Chromium</span>
+    <span><span class="sw c-up"></span>upstream · C++, WebKitGTK</span>
+  </div>
+  <div class="axis"><span>1 ms</span><span>10 ms</span><span>100 ms</span><span>200 ms</span></div>
+  <div id="chart"></div>
+
+  <h2>Footprint</h2>
+  <table id="footprint"></table>
+
+  <table id="summary"></table>
+
+  <div class="notes" id="notes"></div>
+</div>
+
+<script>
+const DATA = [
+  ["--version", 1.18, 25.24],
+  ["help", 1.11, 24.97],
+  ["status", 9.77, 28.15],
+  ["open (load)", 132.84, 40.49],
+  ["snapshot -i", 8.65, 29.21],
+  ["eval title", 8.83, 28.23],
+  ["get text", 8.63, 28.09],
+];
+const MIN = 1, MAX = 200;
+const pos = (v) => Math.max(0.02, (Math.log(v) - Math.log(MIN)) / (Math.log(MAX) - Math.log(MIN)));
+const chart = document.getElementById("chart");
+for (const [name, c, u] of DATA) {
+  const row = document.createElement("div");
+  row.className = "row";
+  const n = document.createElement("div");
+  n.className = "name";
+  n.textContent = name;
+  const bars = document.createElement("div");
+  bars.className = "bars";
+  const bc = document.createElement("div");
+  bc.className = "bar c-clone";
+  bc.style.width = (pos(c) * 100) + "%";
+  bc.textContent = c.toFixed(2);
+  const bu = document.createElement("div");
+  bu.className = "bar up";
+  bu.style.width = (pos(u) * 100) + "%";
+  bu.textContent = u.toFixed(2);
+  bars.appendChild(bc);
+  bars.appendChild(bu);
+  row.appendChild(n);
+  row.appendChild(bars);
+  chart.appendChild(row);
+}
+
+const footprint = document.getElementById("footprint");
+footprint.innerHTML = "<tr><th>Footprint</th><th>clone (Blood)</th><th>upstream (C++)</th><th>delta</th></tr>" +
+  [["Binary size", "1.83 MiB", "3.30 MiB", "clone 44% smaller"],
+   ["Browser tree RSS", "622 MiB (Chromium)", "462 MiB (WebKitGTK)", "clone +35% (engine)"]]
+  .map((r) => `<tr><td>${r[0]}</td><td>${r[1]}</td><td>${r[2]}</td><td>${r[3]}</td></tr>`).join("");
+
+const summary = document.getElementById("summary");
+summary.innerHTML = "<tr><th>Command</th><th>clone (Blood)</th><th>upstream (C++)</th><th>verdict</th></tr>" +
+  DATA.map(([name, c, u]) => {
+    const ratio = c / u;
+    const win = ratio < 1 ? "clone faster" : "upstream faster";
+    const x = ratio < 1 ? (1 / ratio) : ratio;
+    return `<tr><td>${name}</td><td class="better">${c.toFixed(2)} ms</td><td>${u.toFixed(2)} ms</td><td>${win} ${x.toFixed(1)}×</td></tr>`;
+  }).join("");
+
+document.getElementById("notes").innerHTML =
+  "<b>Method:</b> each binary runs its own real headless browser on 127.0.0.1; every command is a separate process (the anoa model). ~30 samples per metric, median reported. Node 22 harness, Ubuntu 24.04 x86_64.<br>" +
+  "<b>Process startup</b> (`--version`, `help`) is ~20× faster on the Blood clone (1.1 ms vs 25 ms) — the C++ binary pays WebKit/GTK dynamic linking even for a no-browser run.<br>" +
+  "<b>Attach commands</b> (`status`, `snapshot -i`, `eval`, `get text`) are ~3× faster on the clone (~9 ms vs ~28 ms).<br>" +
+  "<b>Page load</b> (`open`) is slower on the clone (133 ms vs 40 ms): the clone polls `document.readyState` on a 40 ms tick, while upstream awaits the native load signal — a fixable gap in the clone, not the engine.<br>" +
+  "<b>Engine caveat:</b> the two drive different engines (Chromium vs WebKitGTK), so page-load and RSS are not apples-to-apples.";
+</script>
+</body>
+</html>
