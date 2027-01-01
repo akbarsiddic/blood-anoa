@@ -109,7 +109,7 @@ pub fn run_chrome(host: str, port: u16, user_data_dir: str, headless: bool) -> u
 
 /// Polls `/json/version` until the browser answers or `timeout_ms` elapses, printing the
 /// DevTools listening line once it is ready.
-pub fn browser_wait_ready(host: str, port: u16, timeout_ms: u64) -> bool needs { std.sys.Clock, std.sys.Stdio, http.Client } {
+pub fn browser_wait_ready(host: str, port: u16, timeout_ms: u64) -> bool needs { std.sys.Clock, http.Client } {
     let budget_ns: u64 = if timeout_ms > 18_446_744_073_709u64 {
         std.u64.MAX
     } else {
@@ -118,8 +118,7 @@ pub fn browser_wait_ready(host: str, port: u16, timeout_ms: u64) -> bool needs {
     let start: u64 = std.sys.Clock.now()
     let deadline: u64 = start + budget_ns
     loop {
-        if browser_ws_url_with_client(host, port, Option.None) is .Some(ws_url) {
-            std.sys.Stdio.eprintln("DevTools listening on $ws_url")
+        if browser_ws_url_with_client(host, port, Option.None) is .Some(_ws_url) {
             return true
         }
         let now: u64 = std.sys.Clock.now()
