@@ -1,0 +1,46 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  gate:
+    name: check / test / lint / build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Blood
+        run: |
+          curl -fsSL https://blood-lang.org/install.sh | sh
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - name: Install clang (native codegen)
+        run: sudo apt-get update -qq && sudo apt-get install -yqq --no-install-recommends clang lld
+      - name: Check
+        run: blood check
+      - name: Test
+        run: blood test
+      - name: Lint
+        run: blood lint
+      - name: Build
+        run: blood build -o anoa-clone
+
+  e2e:
+    name: end-to-end (real Chromium)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Blood
+        run: |
+          curl -fsSL https://blood-lang.org/install.sh | sh
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - name: Install clang (native codegen)
+        run: sudo apt-get update -qq && sudo apt-get install -yqq --no-install-recommends clang lld
+      - name: Build
+        run: blood build -o anoa-clone
+      - name: Install Chromium
+        run: |
+          npx --yes playwright install --with-deps chromium
+          echo "ANOA_CHROME=$(ls "$HOME"/.cache/ms-playwright/chromium-*/chrome-linux/chrome | head -1)" >> "$GITHUB_ENV"
+      - name: End-to-end
+        run: node qa/e2e.mjs

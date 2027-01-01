@@ -1,9 +1,6 @@
 /// Chromium launch helpers and readiness polling for the anoa clone.
 namespace anoa_clone
 
-priv const PLAYWRIGHT_HEADLESS_SHELL: str = "/home/ubuntu/.cache/ms-playwright/chromium_headless_shell-1194/chrome-linux/headless_shell"
-priv const PLAYWRIGHT_CHROME: str = "/home/ubuntu/.cache/ms-playwright/chromium-1194/chrome-linux/chrome"
-
 priv fn path_exists(path: str) -> bool needs { std.sys.Fs } {
     try {
         std.sys.Fs.exists(path)?
@@ -12,21 +9,40 @@ priv fn path_exists(path: str) -> bool needs { std.sys.Fs } {
     }
 }
 
-/// Locates a usable Chromium/Chrome binary: `$ANOA_CHROME`, then the Playwright
-/// headless shell (a leaner headless-only build, ~40% less resident memory than
-/// full Chrome), then the Playwright Chromium, then the system Chromium/Chrome.
+/// Playwright-cache candidates under `$HOME` (the `headless_shell` build is a
+/// lighter headless-only Chromium, so it is tried first).
+priv fn playwright_candidates(home: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    out.push("${home}/.cache/ms-playwright/chromium_headless_shell-1194/chrome-linux/headless_shell")
+    out.push("${home}/.cache/ms-playwright/chromium-1194/chrome-linux/chrome")
+    out
+}
+
+/// Locates a usable Chromium/Chrome binary. Order: `$ANOA_CHROME`, the local
+/// Playwright cache, then common system Chromium/Chrome paths. Set `$ANOA_CHROME`
+/// when the browser lives somewhere else (e.g. CI).
 pub fn chrome_path() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
     if std.sys.Env.var("ANOA_CHROME") is .Some(override_path) {
         if override_path.len() > 0u64 && path_exists(override_path) {
             return Option.Some(override_path.clone())
         }
     }
-    let candidates: [str; 4] = [
-        PLAYWRIGHT_HEADLESS_SHELL,
-        PLAYWRIGHT_CHROME,
+    let home: str = std.sys.Env.var("HOME") ?? ""
+    let candidates: Vec<str> = playwright_candidates(home)
+    let system: [str; 9] = [
         "/usr/bin/chromium",
+        "/usr/bin/chromium-browser",
         "/usr/bin/google-chrome",
+        "/usr/bin/google-chrome-stable",
+        "/usr/bin/chrome",
+        "/usr/bin/microsoft-edge",
+        "/snap/bin/chromium",
+        "/usr/local/bin/chromium",
+        "/usr/local/bin/chrome",
     ]
+    for i in 0..system.len() {
+        candidates.push(system[i].clone())
+    }
     for i in 0..candidates.len() {
         if path_exists(candidates[i]) {
             return Option.Some(candidates[i].clone())

@@ -1,0 +1,22 @@
+<svg id="still" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 940 320" role="img" aria-label="blood anoa">
+  <style>
+    @media (prefers-reduced-motion: no-preference) {
+      svg:not(:target) #drop {
+        transform-box: fill-box;
+        transform-origin: 50% 0;
+        animation: drip 2.6s ease-in-out infinite;
+      }
+    }
+    @keyframes drip {
+      0%, 45%, 100% { transform: translateY(0) scale(1); }
+      53% { transform: translateY(0) scale(.91, 1.05); animation-timing-function: ease-in; }
+      68% { transform: translateY(86px) scale(.74, 1.12); }
+      69% { transform: translateY(86px) scale(0); }
+      70% { transform: translateY(0) scale(0); }
+      91% { transform: translateY(0) scale(1.04, .96); }
+    }
+  </style>
+  <text x="60" y="172" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="132" font-weight="800" letter-spacing="-2" fill="#16090c">blood<tspan fill="#c4122f">·</tspan>anoa</text>
+  <path d="M60 236 H 876" fill="none" stroke="#c4122f" stroke-width="13" stroke-linecap="round"/>
+  <path id="drop" d="M876 236 C 885 253, 899 264, 899 276 A 23 23 0 0 1 853 276 C 853 264, 867 253, 876 236 Z" fill="#c4122f"/>
+</svg>

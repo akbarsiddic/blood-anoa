@@ -5,7 +5,7 @@ namespace anoa_clone
 pub const DEFAULT_CDP_PORT: u16 = 9222u16
 
 /// Version string printed by `anoa --version`.
-pub const CLI_VERSION: str = "anoa-clone 0.1.0"
+pub const CLI_VERSION: str = "blood-anoa 0.1.0"
 
 /// Parsed command-line options plus the remaining command tokens.
 pub struct CliOptions {

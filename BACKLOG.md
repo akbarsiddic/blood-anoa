@@ -1,8 +1,0 @@
-# Backlog
-
-- [done] Core CDP transport, browser launch/close, and tab state in Blood
-- [done] Page-side agent JS helper, CLI help/skills text, and argument utilities
-- [done] E2E QA harness for the anoa app clone
-- [done] Integrate CLI commands and main entrypoint over the core modules
-- [done] Merge, gate merged tree, run full E2E, and push to private repo
-- [done] Static site clone of anoa.jonggrang.dev served in Blood

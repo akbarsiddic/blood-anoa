@@ -1,8 +1,10 @@
-/// Static clone of anoa.jonggrang.dev, served by Blood's HTTP server.
+/// blood-anoa: a browser you drive from the command line, written in Blood.
+/// Drives headless Chromium over CDP with one command per action.
 Package {
     name: "anoa_clone"
     version: "0.1.0"
     entry: "anoa_clone.main"
+    toolchain: "0.0.30"
     caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio, .Tty]
     deps: [
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
