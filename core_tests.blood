@@ -1,0 +1,115 @@
+/// Pure unit tests for the JSON helpers and per-port tab state.
+namespace anoa_clone
+
+test "json_parse handles documents and malformed input" {
+    let doc: std.json.Value = json_parse("{\"name\":\"anoa\",\"count\":3,\"ok\":true}") ?? std.json.Value.Null
+    assert doc.is_object()
+    assert json_str(doc, "name") == Option.Some("anoa")
+    assert json_u64(doc, "count") == Option.Some(3u64)
+    assert json_bool(doc, "ok") == Option.Some(true)
+    assert json_str(doc, "missing") == Option.None
+    assert json_u64(doc, "name") == Option.None
+    assert json_parse("{broken") == Option.None
+    assert json_parse("") == Option.None
+}
+
+test "json_util array access and builders" {
+    let parsed: std.json.Value = parse_json("[1,\"two\",false]") ?? std.json.Value.Null
+    assert json_array_len(parsed) == 3u64
+    assert json_at(parsed, 0u64) is .Some { value } && value.as_u64() == Option.Some(1u64)
+    assert json_at(parsed, 1u64) is .Some { value } && value.as_str() == Option.Some("two")
+    assert json_at(parsed, 9u64) == Option.None
+    let items: Vec<std.json.Value> = json_array(parsed) ?? []
+    assert items.len() == 3u64
+    assert json_array_len(json_string("x")) == 0u64
+
+    let pairs: Vec<(str, std.json.Value)> = [
+        ("name", json_string("anoa")),
+        ("version", json_number(2u64)),
+        ("enabled", json_bool_value(true)),
+        ("extra", json_null()),
+    ]
+    let built: std.json.Value = json_object_of(pairs)
+    assert json_encode(built) == "{\"name\":\"anoa\",\"version\":2,\"enabled\":true,\"extra\":null}"
+    let arr: std.json.Value = json_array_of([json_string("a"), json_number(5u64)])
+    assert json_encode(arr) == "[\"a\",5]"
+}
+
+test "tab state assign select and close" {
+    let state: TabState = TabState {}
+    let t1: str = assign_tab(mut state, "TARGET_A", "")
+    assert t1 == "t1"
+    assert state.active == "TARGET_A"
+    let t2: str = assign_tab(mut state, "TARGET_B", "docs")
+    assert t2 == "t2"
+    assert state.active == "TARGET_B"
+    assert assign_tab(mut state, "TARGET_A", "home") == "t1"
+    assert state.tabs.len() == 2u64
+
+    assert select_tab(mut state, "t1")
+    assert state.active == "TARGET_A"
+    assert select_tab(mut state, "docs")
+    assert state.active == "TARGET_B"
+    assert match find_tab(state, "TARGET_A") { .Some(entry) => entry.tab == "t1" && entry.name == "home", .None => false }
+    assert !select_tab(mut state, "nope")
+
+    assert close_tab(mut state, "TARGET_B")
+    assert state.tabs.len() == 1u64
+    assert state.active == "TARGET_A"
+    assert !close_tab(mut state, "TARGET_B")
+    assert close_tab(mut state, "t1")
+    assert state.tabs.len() == 0u64 && state.active == ""
+}
+
+test "tab state survives JSON roundtrip" {
+    let state: TabState = TabState {}
+    let _ = assign_tab(mut state, "AAA", "one")
+    let _ = assign_tab(mut state, "BBB", "two")
+    let _ = select_tab(mut state, "t1")
+    let encoded: std.json.Value = state_to_json(state)
+    assert json_encode(encoded).contains("\"tabs\"")
+    let decoded: TabState = state_from_json(encoded)
+    assert decoded.active == "AAA"
+    assert decoded.tabs.len() == 2u64
+    assert decoded.tabs[0u64].target_id == "AAA" && decoded.tabs[0u64].tab == "t1" && decoded.tabs[0u64].name == "one"
+    assert decoded.tabs[1u64].target_id == "BBB" && decoded.tabs[1u64].tab == "t2" && decoded.tabs[1u64].name == "two"
+
+    assert state_from_json(std.json.Value.Null).tabs.len() == 0u64
+    assert state_from_json(json_string("bad")).tabs.len() == 0u64
+}
+
+test "state persistence under MemFs is robust to missing and corrupt files" {
+    provide { std.sys.MemFs } {
+        let path: str = "/port-9222.json"
+        assert load_state_path(path).tabs.len() == 0u64
+
+        std.sys.write_text(path, "not json")?
+        assert load_state_path(path).tabs.len() == 0u64
+
+        let state: TabState = TabState {}
+        let _ = assign_tab(mut state, "TARGET_1", "main")
+        assert save_state_path(path, state)
+        let loaded: TabState = load_state_path(path)
+        assert loaded.active == "TARGET_1"
+        assert loaded.tabs.len() == 1u64
+        assert loaded.tabs[0u64].target_id == "TARGET_1"
+        assert loaded.tabs[0u64].tab == "t1"
+        assert loaded.tabs[0u64].name == "main"
+    }
+}
+
+test "default data dir and per-port state path roundtrip under MemFs" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home/anoa")
+        assert default_data_dir() == "/home/anoa/.local/share/anoa-clone/v2"
+        assert state_path(9222u16) == "/home/anoa/.local/share/anoa-clone/v2/port-9222.json"
+
+        let state: TabState = TabState {}
+        let _ = assign_tab(mut state, "TARGET_X", "work")
+        assert save_state(9222u16, state)
+        let loaded: TabState = load_state(9222u16)
+        assert loaded.active == "TARGET_X"
+        assert loaded.tabs.len() == 1u64
+        assert loaded.tabs[0u64].tab == "t1" && loaded.tabs[0u64].name == "work"
+    }
+}

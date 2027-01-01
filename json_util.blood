@@ -1,0 +1,141 @@
+/// Small JSON helpers over `std.json.Value` shared by the anoa clone core modules.
+namespace anoa_clone
+
+/// Parses a complete JSON document, returning `None` on malformed input.
+pub fn json_parse(text: str) -> Option<std.json.Value> {
+    try {
+        Option.Some(std.json.Value.parse(text)?)
+    } catch {
+        std.json.Bad { .. } => Option.None,
+    }
+}
+
+/// Alias for [[json_parse]] for callers that prefer the verb first.
+pub fn parse_json(text: str) -> Option<std.json.Value> {
+    json_parse(text)
+}
+
+/// Encodes a JSON value as compact text.
+pub fn json_encode(value: std.json.Value) -> str {
+    value.encode()
+}
+
+/// Looks up an object member and returns an owned copy, or `None`.
+pub fn json_get(value: std.json.Value, key: str) -> Option<std.json.Value> {
+    match value.get_view(key) {
+        .Some(found) => Option.Some(found.to_owned()),
+        .None => Option.None,
+    }
+}
+
+/// Returns an object member as a string when present and of the right type.
+pub fn json_str(value: std.json.Value, key: str) -> Option<str> {
+    match json_get(value, key) {
+        .Some(found) => found.as_str(),
+        .None => Option.None,
+    }
+}
+
+/// Returns an object member as an unsigned integer when present and exact.
+pub fn json_u64(value: std.json.Value, key: str) -> Option<u64> {
+    match json_get(value, key) {
+        .Some(found) => found.as_u64(),
+        .None => Option.None,
+    }
+}
+
+/// Returns an object member as a signed integer when present and exact.
+pub fn json_i64(value: std.json.Value, key: str) -> Option<i64> {
+    match json_get(value, key) {
+        .Some(found) => found.as_i64(),
+        .None => Option.None,
+    }
+}
+
+/// Returns an object member as a boolean when present and of the right type.
+pub fn json_bool(value: std.json.Value, key: str) -> Option<bool> {
+    match json_get(value, key) {
+        .Some(found) => found.as_bool(),
+        .None => Option.None,
+    }
+}
+
+/// Returns a JSON string value directly.
+pub fn json_value_str(value: std.json.Value) -> Option<str> {
+    value.as_str()
+}
+
+/// Returns a JSON unsigned integer value directly.
+pub fn json_value_u64(value: std.json.Value) -> Option<u64> {
+    value.as_u64()
+}
+
+/// Returns a JSON boolean value directly.
+pub fn json_value_bool(value: std.json.Value) -> Option<bool> {
+    value.as_bool()
+}
+
+/// Returns the element at `index` of a JSON array, or `None`.
+pub fn json_at(value: std.json.Value, index: u64) -> Option<std.json.Value> {
+    match value.at_view(index) {
+        .Some(found) => Option.Some(found.to_owned()),
+        .None => Option.None,
+    }
+}
+
+/// Returns the elements of a JSON array as an owned vector, or `None` when not an array.
+pub fn json_array(value: std.json.Value) -> Option<Vec<std.json.Value>> {
+    if !value.is_array() {
+        return Option.None
+    }
+    let out: Vec<std.json.Value> = Vec.with_capacity(value.len())
+    for i in 0..value.len() {
+        if json_at(value, i) is .Some(item) {
+            out.push(item)
+        }
+    }
+    Option.Some(out)
+}
+
+/// Number of elements in a JSON array, or `0` for non-arrays.
+pub fn json_array_len(value: std.json.Value) -> u64 {
+    if value.is_array() { value.len() } else { 0u64 }
+}
+
+/// Builds a JSON string value.
+pub fn json_string(text: str) -> std.json.Value {
+    std.json.Value.Str { value: text.clone() }
+}
+
+/// Builds a JSON unsigned integer value.
+pub fn json_number(n: u64) -> std.json.Value {
+    std.json.Value.from_u64(n)
+}
+
+/// Builds a JSON boolean value.
+pub fn json_bool_value(flag: bool) -> std.json.Value {
+    std.json.Value.Bool { value: flag }
+}
+
+/// Builds a JSON null value.
+pub fn json_null() -> std.json.Value {
+    std.json.Value.Null
+}
+
+/// Builds a JSON array from an owned list of values.
+pub fn json_array_of(items: Vec<std.json.Value>) -> std.json.Value {
+    let out: buf<std.json.Value> = std.buf.new<std.json.Value>()
+    for i in 0..items.len() {
+        out.push(items[i].clone())
+    }
+    std.json.Value.List { items: out }
+}
+
+/// Builds a JSON object from key/value pairs.
+pub fn json_object_of(entries: Vec<(str, std.json.Value)>) -> std.json.Value {
+    let builder: std.json.ObjectBuilder = std.json.object()
+    for i in 0..entries.len() {
+        builder.push(entries[i].0.clone(), entries[i].1.clone())
+    }
+    builder.finish()
+}
