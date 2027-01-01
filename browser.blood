@@ -1,6 +1,7 @@
 /// Chromium launch helpers and readiness polling for the anoa clone.
 namespace anoa_clone
 
+priv const PLAYWRIGHT_HEADLESS_SHELL: str = "/home/ubuntu/.cache/ms-playwright/chromium_headless_shell-1194/chrome-linux/headless_shell"
 priv const PLAYWRIGHT_CHROME: str = "/home/ubuntu/.cache/ms-playwright/chromium-1194/chrome-linux/chrome"
 
 priv fn path_exists(path: str) -> bool needs { std.sys.Fs } {
@@ -11,15 +12,17 @@ priv fn path_exists(path: str) -> bool needs { std.sys.Fs } {
     }
 }
 
-/// Locates a usable Chromium/Chrome binary: `$ANOA_CHROME`, then the Playwright cache,
-/// then `/usr/bin/chromium`, then `/usr/bin/google-chrome`.
+/// Locates a usable Chromium/Chrome binary: `$ANOA_CHROME`, then the Playwright
+/// headless shell (a leaner headless-only build, ~40% less resident memory than
+/// full Chrome), then the Playwright Chromium, then the system Chromium/Chrome.
 pub fn chrome_path() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
     if std.sys.Env.var("ANOA_CHROME") is .Some(override_path) {
         if override_path.len() > 0u64 && path_exists(override_path) {
             return Option.Some(override_path.clone())
         }
     }
-    let candidates: [str; 3] = [
+    let candidates: [str; 4] = [
+        PLAYWRIGHT_HEADLESS_SHELL,
         PLAYWRIGHT_CHROME,
         "/usr/bin/chromium",
         "/usr/bin/google-chrome",

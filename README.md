@@ -2,7 +2,8 @@
 
 A command-line browser automation tool written in [Blood](https://github.com/anomalyco/blood),
 modelled after the `anoa` CLI. It launches headless Chromium and drives it over the
-Chrome DevTools Protocol (CDP). Every command attaches to the already-running
+Chrome DevTools Protocol (CDP) — preferring Playwright's `headless_shell` build
+(~40% less resident memory than full Chrome) when it is present. Every command attaches to the already-running
 browser, performs one action, and exits — page state, tabs, cookies, and storage
 survive between commands.
 
@@ -80,7 +81,8 @@ page DOM, so re-snapshot after navigation; refs never cross tabs.
 ## Environment
 
 - `ANOA_TOKEN` — default bearer token for attaching
-- `ANOA_CHROME` — override the Chromium/Chrome binary path
+- `ANOA_CHROME` — override the Chromium/Chrome binary path (the Playwright
+  `headless_shell` is tried first by default, then Chromium/Chrome)
 
 ## Verify
 

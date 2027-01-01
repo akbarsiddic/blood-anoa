@@ -49,13 +49,13 @@
 
 <script>
 const DATA = [
-  ["--version", 1.17, 25.02],
-  ["help", 1.17, 25.06],
-  ["status", 9.07, 30.29],
-  ["open (load)", 34.66, 40.34],
-  ["snapshot -i", 9.69, 29.21],
-  ["eval title", 9.10, 28.57],
-  ["get text", 7.79, 28.28],
+  ["--version", 1.16, 24.75],
+  ["help", 1.05, 24.78],
+  ["status", 8.29, 27.76],
+  ["open (load)", 20.29, 38.74],
+  ["snapshot -i", 7.96, 27.80],
+  ["eval title", 7.71, 27.27],
+  ["get text", 8.03, 27.54],
 ];
 const MIN = 1, MAX = 200;
 const pos = (v) => Math.max(0.02, (Math.log(v) - Math.log(MIN)) / (Math.log(MAX) - Math.log(MIN)));
@@ -85,8 +85,8 @@ for (const [name, c, u] of DATA) {
 
 const footprint = document.getElementById("footprint");
 footprint.innerHTML = "<tr><th>Footprint</th><th>clone (Blood)</th><th>upstream (C++)</th><th>delta</th></tr>" +
-  [["Binary size", "1.83 MiB", "3.30 MiB", "clone 44% smaller"],
-   ["Browser tree RSS", "622 MiB (Chromium)", "462 MiB (WebKitGTK)", "clone +35% (engine)"]]
+  [["Binary size", "1.84 MiB", "3.30 MiB", "clone 44% smaller"],
+   ["Browser tree RSS", "362 MiB (Chromium headless shell)", "452 MiB (WebKitGTK)", "clone -20%"]]
   .map((r) => `<tr><td>${r[0]}</td><td>${r[1]}</td><td>${r[2]}</td><td>${r[3]}</td></tr>`).join("");
 
 const summary = document.getElementById("summary");
@@ -100,10 +100,11 @@ summary.innerHTML = "<tr><th>Command</th><th>clone (Blood)</th><th>upstream (C++
 
 document.getElementById("notes").innerHTML =
   "<b>Method:</b> each binary runs its own real headless browser on 127.0.0.1; every command is a separate process (the anoa model). ~30 samples per metric, median reported. Node 22 harness, Ubuntu 24.04 x86_64.<br>" +
-  "<b>Process startup</b> (`--version`, `help`) is ~21× faster on the Blood clone (1.2 ms vs 25 ms) — the C++ binary pays WebKit/GTK dynamic linking even for a no-browser run.<br>" +
-  "<b>Attach commands</b> (`status`, `snapshot -i`, `eval`, `get text`) are ~3× faster on the clone (~8–10 ms vs ~28–30 ms).<br>" +
-  "<b>Page load</b> (`open`) is now faster on the clone too (34.7 ms vs 40.3 ms) after dropping the arbitrary 120 ms same-URL sleep and replacing the 40 ms poll with an adaptive sub-millisecond wait keyed on `performance.timeOrigin`.<br>" +
-  "<b>Engine caveat:</b> the two drive different engines (Chromium vs WebKitGTK), so page-load and RSS are not apples-to-apples.";
+  "<b>Process startup</b> (`--version`, `help`) is ~24× faster on the Blood clone (1.1 ms vs ~25 ms) — the C++ binary pays WebKit/GTK dynamic linking even for a no-browser run.<br>" +
+  "<b>Attach commands</b> (`status`, `snapshot -i`, `eval`, `get text`) are ~3.5× faster on the clone (~8 ms vs ~28 ms).<br>" +
+  "<b>Page load</b> (`open`) is ~1.9× faster on the clone (20.3 ms vs 38.7 ms) after the adaptive-load-poll fix.<br>" +
+  "<b>Memory</b>: the clone drives the Playwright headless_shell (Chromium ~362 MiB) rather than full Chromium (~600 MiB), so its browser tree RSS is now smaller than upstream's WebKitGTK (~452 MiB).<br>" +
+  "<b>Engine caveat:</b> the two still drive different engines (Chromium vs WebKitGTK); page-load and RSS are same-workload, different-engine comparisons.
 </script>
 </body>
 </html>
