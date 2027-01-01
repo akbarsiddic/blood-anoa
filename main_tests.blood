@@ -1,0 +1,79 @@
+namespace anoa_clone
+
+test "port parsing accepts only u16 ports" {
+    assert port_from_text("8080") == .Some(8080u16)
+    assert port_from_text("1") == .Some(1u16)
+    assert port_from_text("65535") == .Some(65535u16)
+    assert port_from_text("0") == .None
+    assert port_from_text("65536") == .None
+    assert port_from_text("nope") == .None
+}
+
+test "choose_port honors flags and environment" {
+    provide { std.sys.Env.Empty } {
+        assert choose_port(["--port", "9090"]) == 9090u16
+        assert choose_port(["-p", "7070"]) == 7070u16
+        assert choose_port(["--port=6060"]) == 6060u16
+        assert choose_port([]) == 8080u16
+    }
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("PORT", "5050")
+        assert choose_port([]) == 5050u16
+    }
+}
+
+test "site serves the homepage, docs, stylesheet, and images" {
+    provide { std.sys.Host, Site } {
+        let home: http.Response = http.call(.Get, "/")
+        assert home.status == 200u16
+        assert home.content_type.starts_with("text/html")
+        let home_html: str = std.text.from_utf8_slice(home.body.as_bytes()) ?? ""
+        assert home_html.contains("A browser that <span class=\"g\">takes commands</span>.")
+        assert home_html.contains("images/anoa-mascot.png")
+
+        let docs: http.Response = http.call(.Get, "/docs")
+        assert docs.status == 200u16
+        assert docs.content_type.starts_with("text/html")
+        let docs_html: str = std.text.from_utf8_slice(docs.body.as_bytes()) ?? ""
+        assert docs_html.contains("<title>anoa — install and CLI reference</title>")
+
+        let css: http.Response = http.call(.Get, "/style.css")
+        assert css.status == 200u16
+        assert css.content_type.starts_with("text/css")
+        assert css.body.len() > 10_000u64
+
+        let png: http.Response = http.call(.Get, "/images/anoa-mascot.png")
+        assert png.status == 200u16
+        assert png.content_type == "image/png"
+        assert png.body.len() > 400_000u64
+
+        let head: http.Response = http.call(.Head, "/")
+        assert head.status == 200u16
+        assert head.body.as_bytes().len() == 0u64
+    }
+}
+
+test "site matches redirects, SPA fallback, and traversal refusal" {
+    provide { std.sys.Host, Site } {
+        let index_redirect: http.Response = http.call(.Get, "/index.html")
+        assert index_redirect.status == 308u16
+        assert index_redirect.header("location") == .Some("/")
+
+        let docs_redirect: http.Response = http.call(.Get, "/docs.html")
+        assert docs_redirect.status == 308u16
+        assert docs_redirect.header("location") == .Some("/docs")
+
+        let install: http.Response = http.call(.Get, "/install.sh")
+        assert install.status == 302u16
+        assert install.header("location") == .Some(INSTALL_SCRIPT_URL)
+
+        let fallback: http.Response = http.call(.Get, "/not-a-real-page")
+        assert fallback.status == 200u16
+        assert fallback.content_type.starts_with("text/html")
+        let fallback_html: str = std.text.from_utf8_slice(fallback.body.as_bytes()) ?? ""
+        assert fallback_html.contains("<title>anoa — a browser you can talk to</title>")
+
+        let traversal: http.Response = http.call(.Get, "/..%2fpackage.blood")
+        assert traversal.status == 404u16
+    }
+}
