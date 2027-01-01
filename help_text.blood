@@ -1,0 +1,484 @@
+/// User-facing help and agent skill documents for the anoa clone.
+///
+/// The text is carried inside the binary so `anoa help` and `anoa skills`
+/// always describe the CLI that is actually installed. The clone drives
+/// headless Chromium through CDP rather than a native webview.
+namespace anoa_clone
+
+priv const HELP_MAIN: str = r###"anoa — browser automation from the command line
+
+USAGE
+  anoa --headless --port 9222 &   start headless Chromium over CDP
+  anoa open example.com           navigate the active tab
+  anoa snapshot -i                list interactive elements with @e refs
+  anoa click @e2                  act on an element
+
+BROWSER
+  anoa [url] [options]            start headless Chromium (CDP underneath)
+    --headless                    no visible window
+    -p, --port <n>                CDP port (default 9222)
+    --user-data-dir <dir>         keep profile data in a separate directory
+    --auth-token <secret|auto>    require a bearer token on CDP and MCP
+    --bind <addr>                 bind address (default 127.0.0.1)
+    --quiet                       suppress the startup banner
+
+HELP GROUPS
+  browser   start the browser and connection flags
+  tabs      open, list, select and close tabs
+  navigate  open urls, history and waits
+  inspect   snapshot, find, get, eval and status
+  interact  click, fill, type, press, scroll, upload and mouse
+  capture   screenshots, PDFs and downloads
+  state     cookies, storage and emulation overrides
+  debug     console, page errors and network history
+  agents    skills, batch exec and closing the browser
+
+  anoa help <group>               one group on its own
+
+Add --json to any command for machine-readable output.
+Commands attach to a running browser and leave it running.
+"###
+
+priv const HELP_BROWSER: str = r###"BROWSER  — start headless Chromium
+  anoa [url] [options]          start the browser (Chromium via CDP)
+    --headless                         run without a window
+    -p, --port <n>                     CDP port (alias of --remote-debugging-port)
+    --user-data-dir <dir>              keep the profile somewhere else
+    --auth-token <secret|auto>         require this token on CDP and MCP;
+                                       `auto` makes one and startup prints it
+    --bind <addr>                      listen on this address (default 127.0.0.1)
+    --quiet                            no startup banner
+    --ephemeral                        write nothing to disk
+    --proxy <url>                      route traffic through a proxy
+    --width <px> / --height <px>       first viewport (default 1280x800)
+
+  The browser is the session. Every command below attaches to one that is
+  already running and leaves it running, so the page, the cookies and the
+  scroll position survive between commands.
+
+  Reaching a browser from a command:
+    --port <n> / --host <h>            where it listens (default 127.0.0.1:9222)
+    --token <secret>                   its bearer token (or $ANOA_TOKEN)
+    --tab <id|name>                    which tab to act on (default: the active one)
+
+  Blood runs headless Chromium and talks to it over the Chrome DevTools
+  Protocol (CDP). No browser extension is needed.
+"###
+
+priv const HELP_TABS: str = r###"TABS  — one browser, many pages
+  anoa tab new [url]            open a tab, wait for it to load, print its id
+      --name <name>                    call it something; --tab takes it
+      --profile <name>                 its own persistent cookies and storage
+      --isolated                       a throwaway cookie jar, gone with the tab
+  anoa tab list                 every tab; * marks the active one
+  anoa tab select <id>          make a tab the active one
+  anoa tab close <id>           close a tab (the last one cannot be closed)
+
+  --tab takes an id (t1, t2, ...) or a name. Refs never cross tabs: they live in
+  the page, so snapshot the tab you are about to act on.
+"###
+
+priv const HELP_NAVIGATE: str = r###"NAVIGATE
+  anoa open <url>               go to a url (scheme optional)
+  anoa back | forward | reload  move through history
+  anoa wait --load              wait for the page to finish loading
+  anoa wait --selector <css>    wait for an element to appear
+  anoa wait --ms <n>            wait a fixed time
+  anoa wait --text "<text>"     wait for text to appear on the page
+  anoa wait --url "<fragment>"  wait for the url to contain something
+  anoa wait --fn "<js>"         wait for a JS expression to be truthy
+  anoa wait --network-idle      wait for fetch/XHR to go quiet
+      --network-idle-ms <n>            how long quiet counts as quiet (default 500)
+  anoa wait --download          wait for downloads to finish
+  anoa wait <css> --state hidden  wait for an element to go away
+      --timeout <ms>                   give up after this long (default 15000)
+"###
+
+priv const HELP_INSPECT: str = r###"INSPECT
+  anoa snapshot                 page outline + interactive elements with refs
+  anoa snapshot -i              interactive elements only
+  anoa find role <role>         locate by role (button, link, textbox, ...)
+  anoa find text <text>         locate by visible text, deepest match wins
+  anoa find selector <css>      locate by CSS, returned as refs
+      --nth <n>                        keep only the nth match (1-based)
+  anoa get text [<target>]      visible text of the page or one element
+  anoa get html <target>        outer HTML
+  anoa get value <target>       current form value
+  anoa get attr <target> <name> one attribute
+  anoa get title | url          the page title or address
+  anoa eval <js>                evaluate an expression in the page
+  anoa status                   what the browser is attached to right now
+
+  <target> is a ref from a snapshot (@e2) or any CSS selector.
+"###
+
+priv const HELP_INTERACT: str = r###"INTERACT
+  anoa click <target>           click, hit-tested — fails if something covers it
+  anoa fill <target> <text>     set a field's value and fire input/change
+  anoa type <text>              type into whatever has focus
+  anoa upload <target> <file...>  put files into a file input
+  anoa press <key>              Enter, Tab, Escape, ArrowDown, ...
+  anoa scroll [--up] [--by <px>]  scroll the page
+  anoa scroll --top | --bottom  jump to either end
+  anoa mouse move <x> <y>       move the pointer
+  anoa mouse down | up [x] [y]  press or release, for drags
+  anoa mouse wheel <dy> [x] [y] wheel at a position
+"###
+
+priv const HELP_CAPTURE: str = r###"CAPTURE
+  anoa downloads                what was downloaded, where, and how it went
+  anoa screenshot [file]        PNG of the viewport (default screenshot.png)
+      --full                           the whole page, not just the viewport
+  anoa pdf [file]               PDF of the page (default page.pdf)
+"###
+
+priv const HELP_STATE: str = r###"STATE  — cookies, storage and emulation
+  anoa cookies                  list cookies
+  anoa cookies set <name> <value>  set one, scoped to the current page
+      --url <url>                      scope it somewhere else instead
+  anoa cookies clear            clear them all
+  anoa cookies import <browser>  copy sessions from an installed browser
+      --from-profile <name|path>       another profile than the default
+      --domain <domain>                only cookies for this domain and subdomains
+
+  anoa storage local            everything in localStorage
+  anoa storage local <key>      one key
+  anoa storage local set <k> <v>  write one
+  anoa storage local remove <k> delete one
+  anoa storage local clear      empty it
+  anoa storage session ...      the same, for sessionStorage
+
+  anoa set viewport <w> <h> [scale]  resize the page
+  anoa set device [name]        a preset: screen, scale and user agent; none lists
+  anoa set geo <lat> <lng>      override geolocation
+  anoa set offline [on|off]     cut the page's fetch/XHR/WebSocket off
+  anoa set headers '<json>'     extra HTTP headers on navigations
+  anoa set media dark|light     emulate prefers-color-scheme
+
+  Overrides belong to the tab and outlive the command that set them.
+"###
+
+priv const HELP_DEBUG: str = r###"DEBUG  — what the page did
+  anoa console [--level <lvl>]  console output, newest last
+  anoa errors                   uncaught exceptions and rejections
+  anoa network                  every request: kind or method, status, ms
+      --clear                          forget what has been recorded so far
+
+  Recorded inside the page from the moment the helper installs, so these cover
+  what happened before the command ran. The buffer starts empty on every page
+  load and holds the last 500 entries.
+"###
+
+priv const HELP_AGENTS: str = r###"AGENTS
+  anoa skills list              what skill documents this binary carries
+  anoa skills get core          the core workflow, for an agent to read
+  anoa skills get commands      every command, with its arguments
+  anoa exec [file]              run many commands on one connection; `-` or
+                                       no argument reads them from stdin
+  anoa close                    stop the browser; returns once it is gone
+
+  Add --json to any command for machine-readable output.
+  Exit codes: 0 ok · 1 command failed · 2 usage · 3 no browser listening
+
+  The browser is headless Chromium driven over CDP; each command is a separate
+  process that attaches to the running browser and leaves it running.
+"###
+
+priv const SKILLS_LIST: str = r###"core       the workflow: start a browser, snapshot, act by ref, fill and wait
+commands   every command, with its arguments
+"###
+
+priv const SKILL_CORE: str = r###"# Driving a browser with `anoa`
+
+`anoa` controls headless Chromium over CDP. Each command is a separate process
+that attaches to the browser that is already running, does one thing, and exits
+— the browser keeps the page, the cookies and the scroll position between them.
+Commands can be chained with `&&` safely and cheaply.
+
+## Start the browser once
+
+```bash
+anoa --headless --port 9222 &
+```
+
+Everything below attaches to it. `anoa status` says whether one is listening;
+exit code 3 means nothing is.
+
+## The loop
+
+```bash
+anoa open example.com          # 1. go somewhere
+anoa snapshot -i               # 2. see what is interactive, with refs
+anoa click @e2                 # 3. act by ref
+anoa snapshot -i               # 4. look again — the page changed
+```
+
+`snapshot` prints one line per interactive element:
+
+```
+  @e1   link       Documentation
+  @e3   textbox    Search  [required]
+  @e7   button     Sign in
+```
+
+The `@e1` refs are written onto the DOM nodes as `data-anoa-ref`, so they stay
+valid across commands until the page replaces those nodes. **Re-snapshot after
+anything that changes the page** — a navigation, a submit, an expanded menu. A
+ref that no longer resolves reports "no element for @e4": the snapshot is stale,
+the command is not wrong.
+
+Any CSS selector works wherever a ref does: `anoa click "#submit"`.
+
+## Reading a page
+
+```bash
+anoa get text                  # all visible text
+anoa get text @e5              # one element
+anoa get attr @e1 href
+anoa eval "document.querySelectorAll('article').length"
+```
+
+Prefer `get text` over `get html` — HTML costs far more tokens and rarely says
+more. Use `snapshot` when you need to *act*, `get text` when you need to *read*.
+
+## Filling forms
+
+```bash
+anoa fill @e3 "user@example.com"
+anoa fill @e4 "hunter2"
+anoa click @e7
+anoa wait --url "/dashboard"   # name where you expect to land
+```
+
+`fill` sets the value through the native setter and fires `input`/`change`, so
+React and other frameworks see it. `type` sends text to whatever has focus;
+`press Enter` submits.
+
+## When a click fails
+
+```
+anoa: @e7 is covered by button "Accept cookies" <button>
+```
+
+Clicks are hit-tested at the centre point they land on, so a consent banner or
+modal is reported rather than clicked through. Deal with the covering element,
+take a fresh snapshot, then retry.
+
+## Waiting
+
+```bash
+anoa wait --load                 # navigation finished
+anoa wait --selector ".results"  # element appeared
+anoa wait --url "/dashboard"     # the url changed
+anoa wait --text "Welcome"       # the text arrived
+anoa wait --network-idle         # fetch/XHR quiet for 500ms (single-page apps)
+anoa wait --ms 500               # last resort
+```
+
+Prefer `--selector`, `--url` or `--text` over `--ms`: faster when the page is
+quick, and more reliable when it is slow. After a click that navigates, naming
+the destination (`--url`, `--text`) beats `--load`.
+
+## Output for programs
+
+Add `--json` to any command for structured output. Exit codes: `0` success,
+`1` the command failed, `2` bad usage, `3` no browser is listening.
+
+## More than one page at a time
+
+```bash
+TAB=$(anoa tab new example.com)        # prints an id like t2
+anoa --tab "$TAB" get text
+anoa tab new example.com --name search # or name it
+anoa --tab search get text
+```
+
+Without `--tab`, every command acts on the active tab; `anoa tab list` marks
+it with `*`. **Refs do not cross tabs** — snapshot the tab you are about to act
+on, with the same `--tab` you will use for the click.
+
+## Many steps at once
+
+Every command is its own process and connection. `exec` pays that once:
+
+```bash
+printf 'open example.com\nwait --selector h1\nget text h1\n' | anoa exec -
+anoa exec steps.txt
+```
+
+Blank lines and `#` comments are allowed, quotes group arguments, and the batch
+stops at the first failing command, naming the line. One batch drives one tab:
+put `--tab` on `exec` itself.
+
+## Debugging what the page did
+
+```bash
+anoa console --level error
+anoa errors
+anoa network
+```
+
+Console, error and network history is recorded inside the page, so it covers
+what happened before the command ran. Add `--clear` to forget it.
+"###
+
+priv const SKILL_COMMANDS: str = r###"# `anoa` command reference
+
+`anoa` drives headless Chromium over CDP. A command attaches to the running
+browser, performs one action, and exits; page state stays in the browser.
+
+Common flags: `--port <n>`, `--host <h>`, `--token <secret>`, `--tab <id|name>`,
+`--json`. Exit codes: `0` ok, `1` command failed, `2` usage, `3` no browser
+listening.
+
+## Browser lifecycle
+
+```bash
+anoa [url] [options]          # --headless, --port <n>, --user-data-dir <dir>,
+                              # --auth-token <secret|auto>, --bind <addr>
+anoa close                    # stop the running browser
+```
+
+## Tabs and navigation
+
+```bash
+anoa tab new [url] [--name <name>] [--profile <name>] [--isolated]
+anoa tab list
+anoa tab select <id|name>
+anoa tab close <id>
+anoa open <url>               # navigate the active tab (scheme optional)
+anoa back | forward | reload
+```
+
+## Inspect
+
+```bash
+anoa snapshot [-i]            # page outline and interactive @e refs
+anoa find role <role> [--nth <n>]
+anoa find text <text> [--nth <n>]
+anoa find selector <css> [--nth <n>]
+anoa get text [<target>]      # visible text of page or element
+anoa get html <target>        # outer HTML
+anoa get value <target>       # current form value
+anoa get attr <target> <name> # one attribute
+anoa get title | url
+anoa eval <js>                # evaluate JavaScript in the page
+anoa status                   # what the browser is attached to
+```
+
+`<target>` is an `@e` ref from `snapshot` or any CSS selector.
+
+## Interact
+
+```bash
+anoa click <target>           # hit-tested click; fails if covered
+anoa fill <target> <text>     # set value via native setter, fire input/change
+anoa type <text>              # type into the focused element
+anoa press <key>              # Enter, Tab, Escape, ArrowDown, ...
+anoa upload <target> <file...>
+anoa scroll [--up] [--by <px>] | --top | --bottom
+anoa mouse move <x> <y> | down [x] [y] | up [x] [y] | wheel <dy> [x] [y]
+```
+
+## Wait
+
+```bash
+anoa wait --load
+anoa wait --selector <css>
+anoa wait --text "<text>"
+anoa wait --url "<fragment>"
+anoa wait --fn "<js>"
+anoa wait --network-idle [--network-idle-ms <n>]
+anoa wait --ms <n>
+anoa wait <css> --state hidden
+      --timeout <ms>          # default 15000
+```
+
+## Capture
+
+```bash
+anoa screenshot [file] [--full]
+anoa pdf [file]
+anoa downloads
+```
+
+## State
+
+```bash
+anoa cookies [set <name> <value> | clear | import <browser>]
+anoa storage local [<key> | set <k> <v> | remove <k> | clear]
+anoa storage session ...
+anoa set viewport <w> <h> [scale]
+anoa set device [name]
+anoa set geo <lat> <lng>
+anoa set offline [on|off]
+anoa set headers '<json>'
+anoa set media dark|light
+```
+
+## Debug
+
+```bash
+anoa console [--level <lvl>]
+anoa errors
+anoa network [--clear]
+```
+
+The page records the last 500 console entries, errors and requests inside the
+page, so history from before the command ran is available.
+
+## Agents and batches
+
+```bash
+anoa skills list
+anoa skills get core | commands
+anoa exec [file]              # run commands from a file, or stdin with `-`
+anoa close                    # stop the browser
+```
+"###
+
+/// Full grouped help text printed by `anoa help`.
+pub fn help_main() -> str {
+    HELP_MAIN
+}
+
+/// Help text for one group, or None when the group name is unknown.
+pub fn help_group(group: str) -> Option<str> {
+    if group == "browser" {
+        .Some(HELP_BROWSER)
+    } else if group == "tabs" {
+        .Some(HELP_TABS)
+    } else if group == "navigate" {
+        .Some(HELP_NAVIGATE)
+    } else if group == "inspect" {
+        .Some(HELP_INSPECT)
+    } else if group == "interact" {
+        .Some(HELP_INTERACT)
+    } else if group == "capture" {
+        .Some(HELP_CAPTURE)
+    } else if group == "state" {
+        .Some(HELP_STATE)
+    } else if group == "debug" {
+        .Some(HELP_DEBUG)
+    } else if group == "agents" {
+        .Some(HELP_AGENTS)
+    } else {
+        .None
+    }
+}
+
+/// Table of contents printed by `anoa skills list`.
+pub fn skills_list() -> str {
+    SKILLS_LIST
+}
+
+/// Skill document by name (`core` or `commands`), or None when unknown.
+pub fn skills_get(name: str) -> Option<str> {
+    if name == "core" {
+        .Some(SKILL_CORE)
+    } else if name == "commands" {
+        .Some(SKILL_COMMANDS)
+    } else {
+        .None
+    }
+}

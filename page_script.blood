@@ -1,0 +1,737 @@
+/// Page-side helper injected into the browser page by the agent commands.
+///
+/// Self-contained IIFE that installs `window.__anoa` (version 3). Refs are
+/// stored on DOM nodes as `data-anoa-ref` so they survive separate commands,
+/// and console/error/network history is retained inside the page because a
+/// one-shot CLI command attaches after the interesting events already fired.
+namespace anoa_clone
+
+pub const PAGE_HELPER_JS: str = r###"(function () {
+  var VERSION = 3;
+  try {
+    if (window.__anoa && window.__anoa.v === VERSION) return "ready";
+  } catch (e) { /* keep going: an older helper still has to be replaced */ }
+
+  var INTERACTIVE = 'a[href],button,input,select,textarea,summary,' +
+    '[role=button],[role=link],[role=checkbox],[role=radio],[role=tab],' +
+    '[role=menuitem],[role=switch],[role=textbox],[role=combobox],' +
+    '[contenteditable=""],[contenteditable=true],[onclick],[tabindex]';
+  var LOG_CAP = 500;
+
+  function visible(el) {
+    if (!el || !(el instanceof Element)) return false;
+    try {
+      var r = el.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) return false;
+      var s = window.getComputedStyle(el);
+      if (!s) return true;
+      return s.visibility !== 'hidden' && s.display !== 'none' && s.opacity !== '0';
+    } catch (e) {
+      return false;
+    }
+  }
+
+  // Accessible name in roughly the order a screen reader resolves it. Not a
+  // full accname implementation, but enough to tell two controls apart.
+  function name(el) {
+    try {
+      var aria = el.getAttribute('aria-label');
+      if (aria && aria.trim()) return aria.trim();
+      var labelledby = el.getAttribute('aria-labelledby');
+      if (labelledby) {
+        var parts = labelledby.split(/\s+/).map(function (id) {
+          return document.getElementById(id);
+        }).filter(Boolean).map(function (n) {
+          return (n.textContent || '').trim();
+        }).filter(Boolean);
+        if (parts.length) return parts.join(' ');
+      }
+      if (el.id) {
+        var escaped = (window.CSS && CSS.escape) ? CSS.escape(el.id) : el.id.replace(/"/g, '\\"');
+        var lab = document.querySelector('label[for="' + escaped + '"]');
+        if (lab && (lab.textContent || '').trim()) return (lab.textContent || '').trim();
+      }
+      var closestLabel = el.closest ? el.closest('label') : null;
+      if (closestLabel && (closestLabel.textContent || '').trim()) {
+        return (closestLabel.textContent || '').trim();
+      }
+      if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
+        var ph = el.getAttribute('placeholder');
+        if (ph && ph.trim()) return ph.trim();
+        if (el.type === 'submit' || el.type === 'button') return el.value || '';
+      }
+      if (el.tagName === 'IMG') return (el.getAttribute('alt') || '').trim();
+      var t = (el.textContent || '').replace(/\s+/g, ' ').trim();
+      return t.length > 120 ? t.slice(0, 120) + '\u2026' : t;
+    } catch (e) {
+      return '';
+    }
+  }
+
+  function role(el) {
+    try {
+      var explicit = el.getAttribute('role');
+      if (explicit) return explicit;
+      switch (el.tagName) {
+        case 'A': return el.hasAttribute('href') ? 'link' : 'generic';
+        case 'BUTTON': return 'button';
+        case 'SELECT': return 'combobox';
+        case 'TEXTAREA': return 'textbox';
+        case 'SUMMARY': return 'summary';
+        case 'INPUT': {
+          var t = (el.getAttribute('type') || 'text').toLowerCase();
+          if (t === 'checkbox') return 'checkbox';
+          if (t === 'radio') return 'radio';
+          if (t === 'submit' || t === 'button' || t === 'reset') return 'button';
+          return 'textbox';
+        }
+        default: return 'generic';
+      }
+    } catch (e) {
+      return 'generic';
+    }
+  }
+
+  function state(el) {
+    var bits = [];
+    try {
+      if (el.disabled) bits.push('disabled');
+      if (el.checked) bits.push('checked');
+      if (el.getAttribute('aria-expanded') === 'true') bits.push('expanded');
+      if (el.required) bits.push('required');
+      if (el === document.activeElement) bits.push('focused');
+      if (el.value !== undefined && el.value !== '' && el.type !== 'submit' && el.type !== 'button') {
+        bits.push('value=' + JSON.stringify(String(el.value).slice(0, 40)));
+      }
+    } catch (e) { /* state is best-effort */ }
+    return bits;
+  }
+
+  function boxOf(el) {
+    var r = el.getBoundingClientRect();
+    return {
+      x: Math.round(r.x),
+      y: Math.round(r.y),
+      w: Math.round(r.width),
+      h: Math.round(r.height)
+    };
+  }
+
+  function refFor(el) {
+    var ref = el.getAttribute('data-anoa-ref');
+    if (!ref) {
+      ref = 'e' + (++api.n);
+      el.setAttribute('data-anoa-ref', ref);
+    } else {
+      var num = parseInt(ref.slice(1), 10);
+      if (!isNaN(num) && num > api.n) api.n = num;
+    }
+    return '@' + ref;
+  }
+
+  function coverLabel(el) {
+    if (!el) return 'nothing';
+    var text = role(el) + ' ' + JSON.stringify(name(el) || '');
+    if (el.tagName) text += ' <' + el.tagName.toLowerCase() + '>';
+    if (el.id) text += '#' + el.id;
+    return text;
+  }
+
+  function formatArg(a) {
+    if (typeof a === 'string') return a;
+    if (a instanceof Error) return String(a.message || a);
+    try {
+      var s = JSON.stringify(a);
+      return s === undefined ? String(a) : s;
+    } catch (e) {
+      return String(a);
+    }
+  }
+
+  function safeReason(r) {
+    if (r && r.message) return String(r.message);
+    if (typeof r === 'string') return r;
+    try {
+      var s = JSON.stringify(r);
+      return s === undefined ? String(r) : s;
+    } catch (e) {
+      return String(r);
+    }
+  }
+
+  function installRecorders(api) {
+    function push(list, item) {
+      try {
+        list.push(item);
+        while (list.length > LOG_CAP) list.shift();
+      } catch (e) { /* never let recording break the page */ }
+    }
+
+    function absolute(u) {
+      try { return new URL(u, location.href).href; } catch (e) { return String(u); }
+    }
+
+    ['log', 'info', 'warn', 'error', 'debug'].forEach(function (level) {
+      try {
+        var original = console[level];
+        if (typeof original !== 'function') return;
+        var bound = original.bind(console);
+        console[level] = function () {
+          try {
+            var args = Array.prototype.slice.call(arguments);
+            var text = args.map(formatArg).join(' ').slice(0, 2000);
+            push(api.logs, { level: level, text: text, t: Date.now() });
+          } catch (e) { /* never let recording break the page */ }
+          return bound.apply(console, arguments);
+        };
+      } catch (e) { /* leave that console method alone */ }
+    });
+
+    try {
+      window.addEventListener('error', function (e) {
+        try {
+          var err = e && e.error;
+          var msg = (e && e.message) ? e.message : (err && err.message ? err.message : String(err || 'error'));
+          var entry = {
+            text: String(msg),
+            source: (e && e.filename) ? String(e.filename) : '',
+            line: Number(e && e.lineno) || 0,
+            col: Number(e && e.colno) || 0,
+            t: Date.now()
+          };
+          if (err && err.stack) entry.stack = String(err.stack).slice(0, 2000);
+          push(api.errors, entry);
+        } catch (x) { /* never let recording break the page */ }
+      });
+    } catch (e) { /* no window event support */ }
+
+    try {
+      window.addEventListener('unhandledrejection', function (e) {
+        try {
+          var reason = e ? e.reason : '';
+          var text = safeReason(reason);
+          if (reason && reason.message) text = reason.message;
+          push(api.errors, {
+            text: 'unhandled rejection: ' + String(text),
+            source: '',
+            line: 0,
+            col: 0,
+            t: Date.now()
+          });
+        } catch (x) { /* never let recording break the page */ }
+      });
+    } catch (e) { /* no window event support */ }
+
+    try {
+      if (typeof performance !== 'undefined' && performance.setResourceTimingBufferSize) {
+        performance.setResourceTimingBufferSize(1000);
+      }
+    } catch (e) { /* not fatal */ }
+
+    try {
+      var origFetch = window.fetch;
+      if (typeof origFetch === 'function') {
+        window.fetch = function (input, init) {
+          var url = typeof input === 'string' ? input : (input && input.url) || '';
+          var method = (init && init.method) || (input && input.method) || 'GET';
+          method = String(method).toUpperCase();
+          var started = Date.now();
+          api.inflight = (api.inflight || 0) + 1;
+          var settled = false;
+          function settle(entry) {
+            if (settled) return;
+            settled = true;
+            api.inflight = Math.max(0, (api.inflight || 0) - 1);
+            api.lastNet = Date.now();
+            entry.ms = Date.now() - started;
+            entry.t = started;
+            push(api.requests, entry);
+          }
+          try {
+            var promise = origFetch.apply(this, arguments);
+            if (!promise || typeof promise.then !== 'function') {
+              settle({ url: absolute(url), method: method, kind: 'fetch', status: 0, error: 'non-promise response' });
+              return promise;
+            }
+            return promise.then(function (res) {
+              settle({
+                url: res.url || absolute(url),
+                method: method,
+                kind: 'fetch',
+                status: res.status
+              });
+              return res;
+            }, function (err) {
+              settle({
+                url: absolute(url),
+                method: method,
+                kind: 'fetch',
+                status: 0,
+                error: String((err && err.message) || err)
+              });
+              throw err;
+            });
+          } catch (err) {
+            settle({
+              url: absolute(url),
+              method: method,
+              kind: 'fetch',
+              status: 0,
+              error: String((err && err.message) || err)
+            });
+            throw err;
+          }
+        };
+      }
+    } catch (e) { /* leave fetch alone */ }
+
+    try {
+      if (typeof XMLHttpRequest !== 'undefined' && XMLHttpRequest.prototype) {
+        var origOpen = XMLHttpRequest.prototype.open;
+        var origSend = XMLHttpRequest.prototype.send;
+        XMLHttpRequest.prototype.open = function (method, url) {
+          try {
+            this.__anoaReq = {
+              url: String(url),
+              method: String(method || 'GET').toUpperCase()
+            };
+          } catch (e) { /* ignore */ }
+          return origOpen.apply(this, arguments);
+        };
+        XMLHttpRequest.prototype.send = function () {
+          var xhr = this;
+          var req = null;
+          try { req = xhr.__anoaReq; } catch (e) { /* ignore */ }
+          var settleFn = null;
+          if (req) {
+            var started = Date.now();
+            api.inflight = (api.inflight || 0) + 1;
+            var settled = false;
+            settleFn = function (entry) {
+              if (settled) return;
+              settled = true;
+              api.inflight = Math.max(0, (api.inflight || 0) - 1);
+              api.lastNet = Date.now();
+              entry.ms = Date.now() - started;
+              entry.t = started;
+              push(api.requests, entry);
+            };
+            try {
+              xhr.addEventListener('loadend', function () {
+                try {
+                  var entry = {
+                    url: xhr.responseURL || absolute(req.url),
+                    method: req.method,
+                    kind: 'xhr',
+                    status: xhr.status || 0
+                  };
+                  if (!xhr.status) entry.error = 'net::ERR_FAILED';
+                  settleFn(entry);
+                } catch (e) {
+                  settleFn({
+                    url: absolute(req.url),
+                    method: req.method,
+                    kind: 'xhr',
+                    status: 0,
+                    error: 'record failed'
+                  });
+                }
+              });
+            } catch (e) { /* ignore listener failure */ }
+          }
+          try {
+            return origSend.apply(this, arguments);
+          } catch (err) {
+            if (settleFn) {
+              settleFn({
+                url: absolute(req.url),
+                method: req.method,
+                kind: 'xhr',
+                status: 0,
+                error: String((err && err.message) || err)
+              });
+            }
+            throw err;
+          }
+        };
+      }
+    } catch (e) { /* leave XHR alone */ }
+  }
+
+  var api = {
+    v: VERSION,
+    n: 0,
+    logs: [],
+    errors: [],
+    requests: [],
+    // Outstanding fetch/XHR calls and when the last one settled; used by
+    // `wait --network-idle`.
+    inflight: 0,
+    lastNet: 0,
+    clearedAt: 0,
+
+    snapshot: function (interactiveOnly) {
+      var out = [];
+      var nodes = [];
+      try { nodes = document.querySelectorAll(INTERACTIVE); } catch (e) { nodes = []; }
+      for (var i = 0; i < nodes.length; i++) {
+        var el = nodes[i];
+        if (!visible(el)) continue;
+        var ref = refFor(el);
+        out.push({
+          ref: ref,
+          role: role(el),
+          name: name(el),
+          tag: el.tagName ? el.tagName.toLowerCase() : '',
+          state: state(el),
+          box: boxOf(el)
+        });
+      }
+      var doc = {
+        url: location.href,
+        title: document.title,
+        elements: out
+      };
+      if (!interactiveOnly) {
+        var heads = [];
+        var hs = [];
+        try { hs = document.querySelectorAll('h1,h2,h3,h4,h5,h6'); } catch (e) { hs = []; }
+        for (var j = 0; j < hs.length; j++) {
+          var h = hs[j];
+          var t = (h.textContent || '').replace(/\s+/g, ' ').trim();
+          if (t) heads.push({ level: Number(String(h.tagName).charAt(1)), text: t });
+        }
+        doc.headings = heads;
+      }
+      return doc;
+    },
+
+    // "@e2" -> element, or a CSS selector -> first match.
+    resolve: function (target) {
+      if (typeof target !== 'string' || !target) return null;
+      if (target.charAt(0) === '@') {
+        try {
+          var id = target.slice(1);
+          if (window.CSS && CSS.escape) {
+            return document.querySelector('[data-anoa-ref="' + CSS.escape(id) + '"]');
+          }
+          return document.querySelector('[data-anoa-ref="' + id.replace(/"/g, '\\"') + '"]');
+        } catch (e) {
+          return null;
+        }
+      }
+      try { return document.querySelector(target); } catch (e) { return null; }
+    },
+
+    describe: function (el) {
+      if (!el) return null;
+      return {
+        tag: el.tagName ? el.tagName.toLowerCase() : '',
+        role: role(el),
+        name: name(el),
+        box: boxOf(el)
+      };
+    },
+
+    // Centre point in CSS pixels after scrolling into view. The caller sends
+    // real CDP Input events at (x, y), so a covering banner is reported here
+    // instead of being clicked through.
+    hit: function (target) {
+      var el = api.resolve(target);
+      if (!el) return { missing: true };
+      try { el.scrollIntoView({ block: 'center', inline: 'center' }); } catch (e) { /* ignore */ }
+      var r = el.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) {
+        return { ok: false, x: 0, y: 0, coveredBy: 'element has no box' };
+      }
+      var x = r.x + r.width / 2;
+      var y = r.y + r.height / 2;
+      var top = null;
+      try { top = document.elementFromPoint(x, y); } catch (e) { /* ignore */ }
+      if (!top || top === el || el.contains(top) || top.contains(el)) {
+        return { ok: true, x: x, y: y, coveredBy: null };
+      }
+      return { ok: false, x: x, y: y, coveredBy: coverLabel(top) };
+    },
+
+    fill: function (target, text) {
+      var el = api.resolve(target);
+      if (!el) return 'no element for ' + target;
+      var value = text == null ? '' : String(text);
+      try { el.scrollIntoView({ block: 'center' }); } catch (e) { /* ignore */ }
+      try { el.focus(); } catch (e) { /* ignore */ }
+      try {
+        if (el.isContentEditable) {
+          el.textContent = value;
+        } else if (el.tagName === 'SELECT') {
+          var matched = false;
+          for (var i = 0; i < el.options.length; i++) {
+            var opt = el.options[i];
+            if (opt.value === value || (opt.textContent || '').trim() === value) {
+              el.selectedIndex = i;
+              matched = true;
+              break;
+            }
+          }
+          if (!matched) {
+            var selDesc = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value');
+            if (selDesc && selDesc.set) selDesc.set.call(el, value); else el.value = value;
+          }
+        } else if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
+          var proto = el.tagName === 'TEXTAREA'
+            ? HTMLTextAreaElement.prototype
+            : HTMLInputElement.prototype;
+          var setter = Object.getOwnPropertyDescriptor(proto, 'value');
+          // Go through the prototype setter so React and other frameworks see
+          // a value they did not write themselves.
+          if (setter && setter.set) setter.set.call(el, value); else el.value = value;
+        } else {
+          return 'not fillable: ' + target;
+        }
+      } catch (e) {
+        return 'fill failed: ' + String((e && e.message) || e);
+      }
+      try {
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+      } catch (e) { /* events are best-effort */ }
+      return true;
+    },
+
+    get: function (kind, target, attr) {
+      if (kind === 'title') return { value: document.title };
+      if (kind === 'url') return { value: location.href };
+      var el;
+      if (target) {
+        el = api.resolve(target);
+      } else if (kind === 'html') {
+        el = document.documentElement;
+      } else {
+        el = document.body || document.documentElement;
+      }
+      if (!el) return { error: 'no element for ' + target };
+      try {
+        if (kind === 'text') return { value: (el.innerText || el.textContent || '').trim() };
+        if (kind === 'html') return { value: el.outerHTML };
+        if (kind === 'value') return { value: el.value !== undefined ? el.value : null };
+        if (kind === 'attr') {
+          if (!attr) return { error: 'attr needs a name' };
+          return { value: el.getAttribute(attr) };
+        }
+      } catch (e) {
+        return { error: String((e && e.message) || e) };
+      }
+      return { error: 'unknown property: ' + kind };
+    },
+
+    attr: function (target, key) {
+      var el = api.resolve(target);
+      if (!el) return { error: 'no element for ' + target };
+      return { value: el.getAttribute(key) };
+    },
+
+    find: function (kind, needle, nth) {
+      var pool = [];
+      var all = [];
+      try {
+        all = Array.prototype.slice.call(document.querySelectorAll('*')).filter(visible);
+      } catch (e) { all = []; }
+      if (kind === 'role') {
+        var wantRole = String(needle || '').toLowerCase();
+        pool = all.filter(function (el) { return role(el) === wantRole; });
+      } else if (kind === 'text') {
+        var want = String(needle || '').toLowerCase();
+        // Deepest match wins: a button inside a div both contain the text,
+        // and the button is what someone means.
+        pool = all.filter(function (el) {
+          var t = (el.textContent || '').toLowerCase();
+          if (t.indexOf(want) === -1) return false;
+          return !Array.prototype.some.call(el.children, function (c) {
+            return (c.textContent || '').toLowerCase().indexOf(want) !== -1;
+          });
+        });
+      } else if (kind === 'selector') {
+        try {
+          pool = Array.prototype.slice.call(document.querySelectorAll(needle)).filter(visible);
+        } catch (e) {
+          return { error: 'bad selector: ' + needle };
+        }
+      } else {
+        return { error: 'find takes role, text or selector' };
+      }
+      var out = pool.map(function (el) {
+        return {
+          ref: refFor(el),
+          role: role(el),
+          name: name(el),
+          tag: el.tagName ? el.tagName.toLowerCase() : ''
+        };
+      });
+      var index = typeof nth === 'number' ? nth : parseInt(nth, 10);
+      if (!isNaN(index) && index > 0) {
+        return { matches: out[index - 1] ? [out[index - 1]] : [], total: out.length };
+      }
+      return { matches: out, total: out.length };
+    },
+
+    exists: function (selector) {
+      return { found: !!api.resolve(selector) };
+    },
+
+    scroll: function (dx, dy) {
+      window.scrollBy(dx, dy);
+      return { x: window.scrollX, y: window.scrollY };
+    },
+
+    info: function () {
+      return {
+        url: location.href,
+        title: document.title,
+        ready: document.readyState,
+        scroll: { x: window.scrollX, y: window.scrollY },
+        size: { w: window.innerWidth, h: window.innerHeight }
+      };
+    },
+
+    hasText: function (text) {
+      return { found: (document.body.innerText || '').indexOf(text) !== -1 };
+    },
+
+    isHidden: function (selector) {
+      var el = api.resolve(selector);
+      return { hidden: !el || !visible(el) };
+    },
+
+    storage: function (area, action, key, value) {
+      var store = area === 'session' ? sessionStorage : localStorage;
+      if (action === 'clear') { store.clear(); return { ok: true }; }
+      if (action === 'set') { store.setItem(key, value); return { ok: true }; }
+      if (action === 'remove') { store.removeItem(key); return { ok: true }; }
+      if (key) return { key: key, value: store.getItem(key) };
+      var all = {};
+      for (var i = 0; i < store.length; i++) {
+        var k = store.key(i);
+        all[k] = store.getItem(k);
+      }
+      return { items: all, count: store.length };
+    },
+
+    logs: function (level) {
+      var entries = level
+        ? api.logs.filter(function (l) { return l.level === level; })
+        : api.logs.slice();
+      return { entries: entries, count: entries.length };
+    },
+
+    errorsList: function () {
+      return { entries: api.errors.slice(), count: api.errors.length };
+    },
+
+    requests: function () {
+      var out = api.requests.slice();
+      try {
+        if (typeof performance !== 'undefined') {
+          var origin = performance.timeOrigin || 0;
+          var add = function (e, kind, ms) {
+            try {
+              var t = Math.round(origin + (e.startTime || 0));
+              if (t < api.clearedAt) return;
+              var responseStatus = typeof e.responseStatus === 'number' ? e.responseStatus : 0;
+              out.push({
+                url: e.name || '',
+                method: '',
+                kind: kind || 'other',
+                status: responseStatus || (kind === 'document' ? (window.__anoaDocStatus || 0) : 0) || null,
+                bytes: e.transferSize || 0,
+                ms: Math.round(ms || 0),
+                t: t
+              });
+            } catch (x) { /* skip malformed timing entry */ }
+          };
+          if (performance.getEntriesByType) {
+            var nav = performance.getEntriesByType('navigation')[0];
+            if (nav) add(nav, 'document', (nav.responseEnd || 0) - (nav.startTime || 0));
+            var res = performance.getEntriesByType('resource');
+            for (var i = 0; i < res.length; i++) {
+              var e = res[i];
+              if (e.initiatorType === 'fetch' || e.initiatorType === 'xmlhttprequest') continue;
+              add(e, e.initiatorType || 'other', e.duration);
+            }
+          }
+        }
+      } catch (e) { /* never let recording break the page */ }
+      out.sort(function (a, b) { return (a.t || 0) - (b.t || 0); });
+      return { entries: out, count: out.length };
+    },
+
+    netIdle: function (ms) {
+      if (api.inflight > 0) return false;
+      return Date.now() - api.lastNet >= ms;
+    },
+
+    clearLogs: function () {
+      api.logs.length = 0;
+      return { ok: true };
+    },
+
+    clearErrors: function () {
+      api.errors.length = 0;
+      return { ok: true };
+    },
+
+    clearRequests: function () {
+      api.requests.length = 0;
+      try {
+        if (typeof performance !== 'undefined' && performance.clearResourceTimings) {
+          performance.clearResourceTimings();
+        }
+      } catch (e) { /* not fatal */ }
+      api.clearedAt = Date.now();
+      return { ok: true };
+    },
+
+    clearHistory: function () {
+      api.logs.length = 0;
+      api.errors.length = 0;
+      api.requests.length = 0;
+      try {
+        if (typeof performance !== 'undefined' && performance.clearResourceTimings) {
+          performance.clearResourceTimings();
+        }
+      } catch (e) { /* not fatal */ }
+      api.clearedAt = Date.now();
+      return { ok: true };
+    }
+  };
+
+  // Keep recorded history across an upgrade from an older helper version.
+  var previous = null;
+  try { previous = window.__anoa; } catch (e) { /* ignore */ }
+  if (previous && typeof previous === 'object') {
+    try {
+      if (Array.isArray(previous.logs)) api.logs = previous.logs.slice(-LOG_CAP);
+      if (Array.isArray(previous.errors)) api.errors = previous.errors.slice(-LOG_CAP);
+      if (Array.isArray(previous.requests)) api.requests = previous.requests.slice(-LOG_CAP);
+      if (typeof previous.n === 'number' && previous.n > api.n) api.n = previous.n;
+      if (typeof previous.inflight === 'number') api.inflight = previous.inflight;
+      if (typeof previous.lastNet === 'number') api.lastNet = previous.lastNet;
+      if (typeof previous.clearedAt === 'number') api.clearedAt = previous.clearedAt;
+    } catch (e) { /* ignore */ }
+  }
+
+  // Continue numbering after any refs already written onto the page.
+  try {
+    var existing = document.querySelectorAll('[data-anoa-ref]');
+    for (var i = 0; i < existing.length; i++) {
+      var m = /^e(\d+)$/.exec(existing[i].getAttribute('data-anoa-ref') || '');
+      if (m) {
+        var num = parseInt(m[1], 10);
+        if (num > api.n) api.n = num;
+      }
+    }
+  } catch (e) { /* ignore */ }
+
+  try { window.__anoa = api; } catch (e) { /* ignore */ }
+  try { installRecorders(api); } catch (e) { /* recording must never break install */ }
+  return "ready";
+})()"###
