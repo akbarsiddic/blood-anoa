@@ -1,79 +1,71 @@
 namespace anoa_clone
 
-test "port parsing accepts only u16 ports" {
-    assert port_from_text("8080") == .Some(8080u16)
-    assert port_from_text("1") == .Some(1u16)
-    assert port_from_text("65535") == .Some(65535u16)
-    assert port_from_text("0") == .None
-    assert port_from_text("65536") == .None
-    assert port_from_text("nope") == .None
+test "cli parses global port host token tab and json flags anywhere" {
+    let parsed: Option<CliOptions> = parse_options(
+        ["--port", "9333", "eval", "document.title", "--tab=t2", "--json", "--host=0.0.0.0"],
+        Option.None,
+    )
+    let assert .Some(opts) = parsed
+    assert opts.port == 9333u16
+    assert opts.host == "0.0.0.0"
+    assert opts.tab == "t2"
+    assert opts.json
+    assert opts.rest.len() == 2u64
+    assert opts.rest[0] == "eval"
+    assert opts.rest[1] == "document.title"
 }
 
-test "choose_port honors flags and environment" {
-    provide { std.sys.Env.Empty } {
-        assert choose_port(["--port", "9090"]) == 9090u16
-        assert choose_port(["-p", "7070"]) == 7070u16
-        assert choose_port(["--port=6060"]) == 6060u16
-        assert choose_port([]) == 8080u16
-    }
-    provide { std.sys.Env.Test } {
-        std.sys.Env.Test.set("PORT", "5050")
-        assert choose_port([]) == 5050u16
-    }
+test "cli parses joined port and auth token plus env token fallback" {
+    let joined: Option<CliOptions> = parse_options(["--port=9229", "status"], Option.Some("secret"))
+    let assert .Some(opts) = joined
+    assert opts.port == 9229u16
+    assert opts.token == "secret"
+    assert opts.rest[0] == "status"
+
+    let explicit: Option<CliOptions> = parse_options(["--auth-token", "abc", "--tab", "t1", "tab", "list"], Option.Some("envtok"))
+    let assert .Some(opts2) = explicit
+    assert opts2.token == "abc"
+    assert opts2.tab == "t1"
 }
 
-test "site serves the homepage, docs, stylesheet, and images" {
-    provide { std.sys.Host, Site } {
-        let home: http.Response = http.call(.Get, "/")
-        assert home.status == 200u16
-        assert home.content_type.starts_with("text/html")
-        let home_html: str = std.text.from_utf8_slice(home.body.as_bytes()) ?? ""
-        assert home_html.contains("A browser that <span class=\"g\">takes commands</span>.")
-        assert home_html.contains("images/anoa-mascot.png")
-
-        let docs: http.Response = http.call(.Get, "/docs")
-        assert docs.status == 200u16
-        assert docs.content_type.starts_with("text/html")
-        let docs_html: str = std.text.from_utf8_slice(docs.body.as_bytes()) ?? ""
-        assert docs_html.contains("<title>anoa — install and CLI reference</title>")
-
-        let css: http.Response = http.call(.Get, "/style.css")
-        assert css.status == 200u16
-        assert css.content_type.starts_with("text/css")
-        assert css.body.len() > 10_000u64
-
-        let png: http.Response = http.call(.Get, "/images/anoa-mascot.png")
-        assert png.status == 200u16
-        assert png.content_type == "image/png"
-        assert png.body.len() > 400_000u64
-
-        let head: http.Response = http.call(.Head, "/")
-        assert head.status == 200u16
-        assert head.body.as_bytes().len() == 0u64
-    }
+test "cli rejects missing or invalid ports" {
+    assert parse_options(["--port"], Option.None).is_none()
+    assert parse_options(["--port", "0"], Option.None).is_none()
+    assert parse_options(["--port", "70000"], Option.None).is_none()
+    assert parse_options(["--port", "abc"], Option.None).is_none()
+    assert parse_port("9222") == Option.Some(9222u16)
+    assert parse_port("0") == Option.None
+    assert parse_port("65536") == Option.None
+    assert parse_port("x") == Option.None
 }
 
-test "site matches redirects, SPA fallback, and traversal refusal" {
-    provide { std.sys.Host, Site } {
-        let index_redirect: http.Response = http.call(.Get, "/index.html")
-        assert index_redirect.status == 308u16
-        assert index_redirect.header("location") == .Some("/")
+test "cli parses browser start flags and leaves url tokens" {
+    let parsed: Option<CliOptions> = parse_options(
+        ["--headless", "--port", "9223", "--user-data-dir", "/tmp/p", "--quiet"],
+        Option.None,
+    )
+    let assert .Some(opts) = parsed
+    assert opts.headless
+    assert opts.start_flag
+    assert opts.quiet
+    assert opts.port == 9223u16
+    assert opts.user_data_dir == "/tmp/p"
+    assert opts.rest.len() == 0u64
 
-        let docs_redirect: http.Response = http.call(.Get, "/docs.html")
-        assert docs_redirect.status == 308u16
-        assert docs_redirect.header("location") == .Some("/docs")
+    let url: Option<CliOptions> = parse_options(["example.com", "--headless"], Option.None)
+    let assert .Some(opts2) = url
+    assert opts2.rest.len() == 1u64
+    assert opts2.rest[0] == "example.com"
+}
 
-        let install: http.Response = http.call(.Get, "/install.sh")
-        assert install.status == 302u16
-        assert install.header("location") == .Some(INSTALL_SCRIPT_URL)
-
-        let fallback: http.Response = http.call(.Get, "/not-a-real-page")
-        assert fallback.status == 200u16
-        assert fallback.content_type.starts_with("text/html")
-        let fallback_html: str = std.text.from_utf8_slice(fallback.body.as_bytes()) ?? ""
-        assert fallback_html.contains("<title>anoa — a browser you can talk to</title>")
-
-        let traversal: http.Response = http.call(.Get, "/..%2fpackage.blood")
-        assert traversal.status == 404u16
-    }
+test "cli normalizes urls and classifies commands" {
+    assert normalize_url("example.com") == "https://example.com"
+    assert normalize_url("http://127.0.0.1:8080/") == "http://127.0.0.1:8080/"
+    assert normalize_url("about:blank") == "about:blank"
+    assert looks_like_url("example.com")
+    assert looks_like_url("http://localhost:1")
+    assert !looks_like_url("blahblah")
+    assert is_known_verb("snapshot")
+    assert is_known_verb("tab")
+    assert !is_known_verb("blahblah")
 }

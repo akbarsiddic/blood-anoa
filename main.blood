@@ -1,101 +1,10 @@
-/// Static clone of anoa.jonggrang.dev served by Blood's HTTP server.
+/// Anoa browser CLI entry point: wires the host, HTTP client and TLS layers.
 namespace anoa_clone
 
-priv const DEFAULT_PORT: u16 = 8080u16
-priv const MAX_FILE_BYTES: u64 = 32_777_216u64
-priv const SITE_DIR: str = "site"
-priv const INSTALL_SCRIPT_URL: str = "https://raw.githubusercontent.com/porcupine-md/anoa-browser/master/scripts/install.sh"
-
-/// Filesystem root containing the cloned site assets.
-pub fn site_root() -> std.path.OsPath {
-    std.path.OsPath.from_str(SITE_DIR)
-}
-
-/// Parses a 1..65535 port from a decimal string.
-pub fn port_from_text(text: str) -> Option<u16> {
-    let raw: u64 = std.num.parse_u64(text) ?? 0u64
-    if raw >= 1u64 && raw <= 65535u64 {
-        .Some(raw.to_u16())
-    } else {
-        .None
-    }
-}
-
-/// Selects the listen port from `--port N`, `-p N`, `--port=N`, or `PORT`.
-pub fn choose_port(args: Vec<str>) -> u16 needs { std.sys.Env } {
-    let i: u64 = 0u64
-    while i < args.len() {
-        let arg: str = args[i]
-        if (arg == "--port" || arg == "-p") && i + 1u64 < args.len() {
-            if port_from_text(args[i + 1u64]) is .Some(port) { return port }
-        } else if arg.starts_with("--port=") {
-            if port_from_text(arg[7u64..]) is .Some(port) { return port }
-        }
-        i += 1u64
-    }
-    if std.sys.Env.var("PORT") is .Some(raw) {
-        if port_from_text(raw) is .Some(port) { return port }
-    }
-    DEFAULT_PORT
-}
-
-priv fn redirect(status: u16, location: str) -> http.Response {
-    http.Response.empty(status).with_header("Location", location)
-}
-
-priv fn file_options() -> http.FileOptions {
-    http.FileOptions {
-        index: .Some("index.html"),
-        symlinks: .Forbid,
-        dotfiles: .Forbid,
-        max_buffered_bytes: MAX_FILE_BYTES,
-    }
-}
-
-/// Serves the cloned static site from `site/`, matching the original routes and SPA fallback.
-pub layer Site: http.App needs { std.sys.Fs } {
-    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
-        b.add(.Get, "/", 0u32)?
-        b.add(.Get, "/*path", 1u32)?
-    }
-
-    fn handle(mut req: http.Request) -> http.Response {
-        if http.unmatched_response(req) is .Some(answer) { return answer }
-        let raw_path: str = std.bytes.to_str(req.path()) ?? "/"
-        if raw_path == "/index.html" { return redirect(308u16, "/") }
-        if raw_path == "/docs.html" || raw_path == "/docs/" { return redirect(308u16, "/docs") }
-        if raw_path == "/install.sh" { return redirect(302u16, INSTALL_SCRIPT_URL) }
-        if raw_path.contains("..") || raw_path.contains("%2e") || raw_path.contains("%2E") {
-            return http.Response.status(404u16).with_added_header("Cache-Control", "public, max-age=0, must-revalidate")
-        }
-        let target: str = if raw_path == "/docs" { "/docs.html" } else { raw_path }
-        let options: http.FileOptions = file_options()
-        let answer: http.Response = http.serve_file(site_root(), target, req, options)
-        if answer.status == 404u16 {
-            return http.serve_file(site_root(), "/", req, options)
-                .with_added_header("Cache-Control", "public, max-age=0, must-revalidate")
-        }
-        answer.with_added_header("Cache-Control", "public, max-age=0, must-revalidate")
-    }
-}
-
-/// Runs the anoa clone server until interrupted.
+/// Runs the anoa CLI with process arguments and returns the exit code.
 pub fn main() -> u8 needs { std.sys.Env } {
-    let args: Vec<str> = std.os.args()
-    let port: u16 = choose_port(args)
-    try {
-        provide { std.sys.Host, Site } {
-            std.sys.Stdio.eprintln("anoa clone listening on http://127.0.0.1:$port")
-            http.serve(port)?
-        }
-        0u8
-    } catch {
-        std.sys.IoError { .. } => 1u8,
-        http.RouteConflict.Duplicate { .. } => 1u8,
-        http.RouteConflict.AmbiguousParam { .. } => 1u8,
-        http.RouteConflict.AmbiguousAffix { .. } => 1u8,
-        http.RouteConflict.DuplicateRouteId { .. } => 1u8,
-        http.RouteConflict.InvalidPattern { .. } => 1u8,
-        http.RouteConflict.BacktrackLimitExceeded { .. } => 1u8,
+    let args = std.os.args()
+    provide { std.sys.Host, http.LiteralLookup, tls.Unaudited, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+        run(args)
     }
 }

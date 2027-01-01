@@ -1,0 +1,29 @@
+namespace anoa_clone
+
+test "exec line splitter handles comments quotes and spaces" {
+    let tokens: Vec<str> = split_line("open \"http://127.0.0.1:8080/\"")
+    assert tokens.len() == 2u64
+    assert tokens[0] == "open"
+    assert tokens[1] == "http://127.0.0.1:8080/"
+
+    let click: Vec<str> = split_line("click \"#nothing-here\"")
+    assert click.len() == 2u64
+    assert click[1] == "#nothing-here"
+
+    let eval_tokens: Vec<str> = split_line("eval \"'AFTER_FAIL'\"   --tab t2")
+    assert eval_tokens.len() == 4u64
+    assert eval_tokens[1] == "'AFTER_FAIL'"
+    assert eval_tokens[2] == "--tab"
+    assert eval_tokens[3] == "t2"
+
+    let escaped: Vec<str> = split_line("fill @e1 \"hello \\\"world\\\"\"")
+    assert escaped.len() == 3u64
+    assert escaped[2] == "hello \"world\""
+}
+
+test "numeric option helper parses duration values" {
+    assert parse_u64_opt("600") == Option.Some(600u64)
+    assert parse_u64_opt("0") == Option.Some(0u64)
+    assert parse_u64_opt("-1") == Option.None
+    assert parse_u64_opt("later") == Option.None
+}
