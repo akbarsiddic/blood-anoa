@@ -104,7 +104,7 @@ document.getElementById("notes").innerHTML =
   "<b>Attach commands</b> (`status`, `snapshot -i`, `eval`, `get text`) are ~3.5× faster on the clone (~8 ms vs ~28 ms).<br>" +
   "<b>Page load</b> (`open`) is ~1.9× faster on the clone (20.3 ms vs 38.7 ms) after the adaptive-load-poll fix.<br>" +
   "<b>Memory</b>: the clone drives the Playwright headless_shell (Chromium ~362 MiB) rather than full Chromium (~600 MiB), so its browser tree RSS is now smaller than upstream's WebKitGTK (~452 MiB).<br>" +
-  "<b>Engine caveat:</b> the two still drive different engines (Chromium vs WebKitGTK); page-load and RSS are same-workload, different-engine comparisons.
+  "<b>Engine caveat:</b> the two still drive different engines (Chromium vs WebKitGTK); page-load and RSS are same-workload, different-engine comparisons.";
 </script>
 </body>
 </html>
