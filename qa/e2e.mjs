@@ -99,41 +99,64 @@ function ok(r, label) {
 // ---------------------------------------------------------------------------
 // Fixtures
 
+const FIXTURE_SERVER = path.resolve(repoRoot, 'qa', 'fixture-server.mjs');
+
+// Runs the fixture HTTP server as a separate child process. The harness uses
+// `spawnSync` for every CLI invocation, which blocks this process's event
+// loop, so an in-process server would never answer while the CLI runs.
 function startFixtureServer() {
   return new Promise((resolve, reject) => {
-    const server = http.createServer((req, res) => {
-      const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
-      let status = 200;
-      let body;
-      if (pathname === '/' || pathname === '/index.html') {
-        body = HOME_HTML;
-      } else if (pathname === '/page2' || pathname === '/page2/') {
-        body = PAGE2_HTML;
-      } else {
-        status = 404;
-        body = '<!doctype html><title>Not found</title><h1>Not found</h1>';
-      }
-      res.writeHead(status, {
-        'Content-Type': 'text/html; charset=utf-8',
-        'Cache-Control': 'no-store',
-        'Content-Length': Buffer.byteLength(body),
-      });
-      res.end(req.method === 'HEAD' ? undefined : body);
+    const child = spawn(process.execPath, [FIXTURE_SERVER], {
+      stdio: ['ignore', 'pipe', 'pipe'],
     });
-    server.once('error', reject);
-    server.listen(0, '127.0.0.1', () => {
-      server.off('error', reject);
-      const { port } = server.address();
-      resolve({ server, url: `http://127.0.0.1:${port}`, port });
+    let out = '';
+    let err = '';
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      child.kill('SIGKILL');
+      reject(new Error(`fixture server did not report its port: ${oneLine(err) || oneLine(out)}`));
+    }, 8000);
+    function onOut(chunk) {
+      out += chunk.toString();
+      const m = out.match(/FIXTURE_PORT=(\d+)/);
+      if (m && !settled) {
+        settled = true;
+        clearTimeout(timer);
+        resolve({ child, url: `http://127.0.0.1:${m[1]}`, port: Number(m[1]) });
+      }
+    }
+    child.stdout.on('data', onOut);
+    child.stderr.on('data', (chunk) => {
+      err += chunk.toString();
+    });
+    child.once('error', (e) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(e);
+    });
+    child.once('exit', (code) => {
+      if (!settled) {
+        settled = true;
+        clearTimeout(timer);
+        reject(new Error(`fixture server exited ${code} before reporting its port: ${oneLine(err)}`));
+      }
     });
   });
 }
 
-function closeFixtureServer(server) {
+function closeFixtureServer(child) {
   return new Promise((resolve) => {
-    if (!server) return resolve();
-    server.close(() => resolve());
-    if (typeof server.closeAllConnections === 'function') server.closeAllConnections();
+    if (!child) return resolve();
+    if (child.exitCode !== null || child.signalCode !== null) return resolve();
+    child.once('exit', () => resolve());
+    try { child.kill('SIGTERM'); } catch { /* ignore */ }
+    setTimeout(() => {
+      try { child.kill('SIGKILL'); } catch { /* ignore */ }
+      resolve();
+    }, 1200).unref();
   });
 }
 
@@ -325,7 +348,7 @@ async function cleanup() {
     userDataDir = null;
   }
   if (fixture) {
-    await closeFixtureServer(fixture.server);
+    await closeFixtureServer(fixture.child);
     fixture = null;
   }
 }

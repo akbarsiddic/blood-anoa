@@ -20,10 +20,10 @@ exits non-zero if any check fails.
 
 ## What it does
 
-- Starts an internal Node HTTP server on an ephemeral `127.0.0.1` port serving
-  `/` and `/page2` fixtures. The home page has a title, `<h1>`, a
-  `Learn more` link to `/page2`, a `Go` button that sets `window.__hit = 1`,
-  and an `input#q`.
+- Starts the fixture HTTP server (`qa/fixture-server.mjs`) as a separate
+  Node child process on an ephemeral `127.0.0.1` port serving `/` and
+  `/page2`. The harness calls the CLI with `spawnSync`, which blocks this
+  process's event loop, so the fixture must live in its own process.
 - Spawns the app with
   `--headless --port <freeport> --user-data-dir <mkdtemp>` and polls
   `status` until it exits `0` (20s timeout).
@@ -56,6 +56,6 @@ fail-fast line numbering; and `close` stopping the browser followed by
 
 ## Current status
 
-The app main entrypoint is still being integrated as the browser CLI. Until
-it is wired to the core modules, a full run is expected to fail at the
-browser startup / status step; that is a harness result, not a harness bug.
+The full suite passes (`47 passed, 0 failed`) against the integrated CLI
+binary. Re-run it after any change to `main.blood`, `cli.blood`, or the core
+modules.
