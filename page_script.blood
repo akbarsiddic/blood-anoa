@@ -180,7 +180,7 @@ pub const PAGE_HELPER_JS: str = r###"(function () {
           try {
             var args = Array.prototype.slice.call(arguments);
             var text = args.map(formatArg).join(' ').slice(0, 2000);
-            push(api.logs, { level: level, text: text, t: Date.now() });
+            push(api.logList, { level: level, text: text, t: Date.now() });
           } catch (e) { /* never let recording break the page */ }
           return bound.apply(console, arguments);
         };
@@ -200,7 +200,7 @@ pub const PAGE_HELPER_JS: str = r###"(function () {
             t: Date.now()
           };
           if (err && err.stack) entry.stack = String(err.stack).slice(0, 2000);
-          push(api.errors, entry);
+          push(api.errorList, entry);
         } catch (x) { /* never let recording break the page */ }
       });
     } catch (e) { /* no window event support */ }
@@ -211,7 +211,7 @@ pub const PAGE_HELPER_JS: str = r###"(function () {
           var reason = e ? e.reason : '';
           var text = safeReason(reason);
           if (reason && reason.message) text = reason.message;
-          push(api.errors, {
+          push(api.errorList, {
             text: 'unhandled rejection: ' + String(text),
             source: '',
             line: 0,
@@ -245,7 +245,7 @@ pub const PAGE_HELPER_JS: str = r###"(function () {
             api.lastNet = Date.now();
             entry.ms = Date.now() - started;
             entry.t = started;
-            push(api.requests, entry);
+            push(api.requestList, entry);
           }
           try {
             var promise = origFetch.apply(this, arguments);
@@ -303,6 +303,7 @@ pub const PAGE_HELPER_JS: str = r###"(function () {
           var req = null;
           try { req = xhr.__anoaReq; } catch (e) { /* ignore */ }
           var settleFn = null;
+          var onEnd = null;
           if (req) {
             var started = Date.now();
             api.inflight = (api.inflight || 0) + 1;
@@ -314,34 +315,41 @@ pub const PAGE_HELPER_JS: str = r###"(function () {
               api.lastNet = Date.now();
               entry.ms = Date.now() - started;
               entry.t = started;
-              push(api.requests, entry);
+              push(api.requestList, entry);
+            };
+            onEnd = function () {
+              try {
+                xhr.removeEventListener('loadend', onEnd);
+              } catch (e) { /* ignore */ }
+              try {
+                var entry = {
+                  url: xhr.responseURL || absolute(req.url),
+                  method: req.method,
+                  kind: 'xhr',
+                  status: xhr.status || 0
+                };
+                if (!xhr.status) entry.error = 'net::ERR_FAILED';
+                settleFn(entry);
+              } catch (e) {
+                settleFn({
+                  url: absolute(req.url),
+                  method: req.method,
+                  kind: 'xhr',
+                  status: 0,
+                  error: 'record failed'
+                });
+              }
             };
             try {
-              xhr.addEventListener('loadend', function () {
-                try {
-                  var entry = {
-                    url: xhr.responseURL || absolute(req.url),
-                    method: req.method,
-                    kind: 'xhr',
-                    status: xhr.status || 0
-                  };
-                  if (!xhr.status) entry.error = 'net::ERR_FAILED';
-                  settleFn(entry);
-                } catch (e) {
-                  settleFn({
-                    url: absolute(req.url),
-                    method: req.method,
-                    kind: 'xhr',
-                    status: 0,
-                    error: 'record failed'
-                  });
-                }
-              });
+              xhr.addEventListener('loadend', onEnd);
             } catch (e) { /* ignore listener failure */ }
           }
           try {
             return origSend.apply(this, arguments);
           } catch (err) {
+            if (onEnd) {
+              try { xhr.removeEventListener('loadend', onEnd); } catch (e) { /* ignore */ }
+            }
             if (settleFn) {
               settleFn({
                 url: absolute(req.url),
@@ -361,9 +369,11 @@ pub const PAGE_HELPER_JS: str = r###"(function () {
   var api = {
     v: VERSION,
     n: 0,
-    logs: [],
-    errors: [],
-    requests: [],
+    // Recorder storage lives in *List fields so the public accessor names
+    // (`logs`, `requests`) stay free for methods.
+    logList: [],
+    errorList: [],
+    requestList: [],
     // Outstanding fetch/XHR calls and when the last one settled; used by
     // `wait --network-idle`.
     inflight: 0,
@@ -438,9 +448,10 @@ pub const PAGE_HELPER_JS: str = r###"(function () {
     // instead of being clicked through.
     hit: function (target) {
       var el = api.resolve(target);
-      if (!el) return { missing: true };
+      if (!el) return { ok: false, missing: true, error: 'no element for ' + target, coveredBy: null };
       try { el.scrollIntoView({ block: 'center', inline: 'center' }); } catch (e) { /* ignore */ }
-      var r = el.getBoundingClientRect();
+      var r;
+      try { r = el.getBoundingClientRect(); } catch (e) { return { ok: false, x: 0, y: 0, error: 'element has no box', coveredBy: 'element has no box' }; }
       if (r.width <= 0 || r.height <= 0) {
         return { ok: false, x: 0, y: 0, coveredBy: 'element has no box' };
       }
@@ -449,9 +460,34 @@ pub const PAGE_HELPER_JS: str = r###"(function () {
       var top = null;
       try { top = document.elementFromPoint(x, y); } catch (e) { /* ignore */ }
       if (!top || top === el || el.contains(top) || top.contains(el)) {
-        return { ok: true, x: x, y: y, coveredBy: null };
+        return { ok: true, x: x, y: y, coveredBy: null, covered_by: null };
       }
-      return { ok: false, x: x, y: y, coveredBy: coverLabel(top) };
+      return {
+        ok: false,
+        x: x,
+        y: y,
+        coveredBy: coverLabel(top),
+        covered_by: api.describe(top)
+      };
+    },
+
+    // Upstream-compatible spelling of hit(). Returns {x, y, el} or {error}.
+    clickPoint: function (target) {
+      var h = api.hit(target);
+      if (h.missing) return { error: h.error || ('no element for ' + target) };
+      if (!h.ok) {
+        if (h.coveredBy === 'element has no box') {
+          return { error: 'element has no box: ' + target };
+        }
+        return {
+          error: 'covered',
+          covered_by: h.covered_by,
+          coveredBy: h.coveredBy,
+          x: h.x,
+          y: h.y
+        };
+      }
+      return { x: h.x, y: h.y, el: api.describe(api.resolve(target)) };
     },
 
     fill: function (target, text) {
@@ -538,7 +574,7 @@ pub const PAGE_HELPER_JS: str = r###"(function () {
       } catch (e) { all = []; }
       if (kind === 'role') {
         var wantRole = String(needle || '').toLowerCase();
-        pool = all.filter(function (el) { return role(el) === wantRole; });
+        pool = all.filter(function (el) { return String(role(el)).toLowerCase() === wantRole; });
       } else if (kind === 'text') {
         var want = String(needle || '').toLowerCase();
         // Deepest match wins: a button inside a div both contain the text,
@@ -618,17 +654,27 @@ pub const PAGE_HELPER_JS: str = r###"(function () {
 
     logs: function (level) {
       var entries = level
-        ? api.logs.filter(function (l) { return l.level === level; })
-        : api.logs.slice();
+        ? api.logList.filter(function (l) { return l.level === level; })
+        : api.logList.slice();
       return { entries: entries, count: entries.length };
     },
 
+    // Upstream-compatible spelling of logs().
+    console: function (level) {
+      return api.logs(level);
+    },
+
     errorsList: function () {
-      return { entries: api.errors.slice(), count: api.errors.length };
+      return { entries: api.errorList.slice(), count: api.errorList.length };
+    },
+
+    // Upstream-compatible spelling of errorsList().
+    pageErrors: function () {
+      return api.errorsList();
     },
 
     requests: function () {
-      var out = api.requests.slice();
+      var out = api.requestList.slice();
       try {
         if (typeof performance !== 'undefined') {
           var origin = performance.timeOrigin || 0;
@@ -661,7 +707,13 @@ pub const PAGE_HELPER_JS: str = r###"(function () {
         }
       } catch (e) { /* never let recording break the page */ }
       out.sort(function (a, b) { return (a.t || 0) - (b.t || 0); });
+      if (out.length > LOG_CAP) out = out.slice(out.length - LOG_CAP);
       return { entries: out, count: out.length };
+    },
+
+    // Upstream-compatible spelling of requests().
+    network: function () {
+      return api.requests();
     },
 
     netIdle: function (ms) {
@@ -670,17 +722,17 @@ pub const PAGE_HELPER_JS: str = r###"(function () {
     },
 
     clearLogs: function () {
-      api.logs.length = 0;
+      api.logList.length = 0;
       return { ok: true };
     },
 
     clearErrors: function () {
-      api.errors.length = 0;
+      api.errorList.length = 0;
       return { ok: true };
     },
 
     clearRequests: function () {
-      api.requests.length = 0;
+      api.requestList.length = 0;
       try {
         if (typeof performance !== 'undefined' && performance.clearResourceTimings) {
           performance.clearResourceTimings();
@@ -691,9 +743,9 @@ pub const PAGE_HELPER_JS: str = r###"(function () {
     },
 
     clearHistory: function () {
-      api.logs.length = 0;
-      api.errors.length = 0;
-      api.requests.length = 0;
+      api.logList.length = 0;
+      api.errorList.length = 0;
+      api.requestList.length = 0;
       try {
         if (typeof performance !== 'undefined' && performance.clearResourceTimings) {
           performance.clearResourceTimings();
@@ -709,9 +761,12 @@ pub const PAGE_HELPER_JS: str = r###"(function () {
   try { previous = window.__anoa; } catch (e) { /* ignore */ }
   if (previous && typeof previous === 'object') {
     try {
-      if (Array.isArray(previous.logs)) api.logs = previous.logs.slice(-LOG_CAP);
-      if (Array.isArray(previous.errors)) api.errors = previous.errors.slice(-LOG_CAP);
-      if (Array.isArray(previous.requests)) api.requests = previous.requests.slice(-LOG_CAP);
+      if (Array.isArray(previous.logList)) api.logList = previous.logList.slice(-LOG_CAP);
+      else if (Array.isArray(previous.logs)) api.logList = previous.logs.slice(-LOG_CAP);
+      if (Array.isArray(previous.errorList)) api.errorList = previous.errorList.slice(-LOG_CAP);
+      else if (Array.isArray(previous.errors)) api.errorList = previous.errors.slice(-LOG_CAP);
+      if (Array.isArray(previous.requestList)) api.requestList = previous.requestList.slice(-LOG_CAP);
+      else if (Array.isArray(previous.requests)) api.requestList = previous.requests.slice(-LOG_CAP);
       if (typeof previous.n === 'number' && previous.n > api.n) api.n = previous.n;
       if (typeof previous.inflight === 'number') api.inflight = previous.inflight;
       if (typeof previous.lastNet === 'number') api.lastNet = previous.lastNet;

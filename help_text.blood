@@ -201,8 +201,10 @@ Commands can be chained with `&&` safely and cheaply.
 anoa --headless --port 9222 &
 ```
 
-Everything below attaches to it. `anoa status` says whether one is listening;
-exit code 3 means nothing is.
+Startup options include `--headless`, `--port <n>`, `--user-data-dir <dir>`
+(a separate profile) and `--auth-token <secret|auto>` (a bearer token required
+on CDP and MCP). Everything below attaches to the running browser. `anoa status`
+says whether one is listening; exit code 3 means nothing is.
 
 ## The loop
 
