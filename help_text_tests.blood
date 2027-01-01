@@ -1,0 +1,108 @@
+/// Tests for the bundled help/skills text and the page-side JS helper.
+namespace anoa_clone
+
+test "help groups cover every area and reject unknown groups" {
+    let groups: Vec<str> = [
+        "browser",
+        "tabs",
+        "navigate",
+        "inspect",
+        "interact",
+        "capture",
+        "state",
+        "debug",
+        "agents",
+    ]
+    for group in groups {
+        assert help_group(group).is_some()
+        if help_group(group) is .Some(text) {
+            assert text.len() > 10u64
+        }
+    }
+    assert help_group("unknown") == .None
+    assert help_group("") == .None
+    assert help_group("Browser") == .None
+}
+
+test "main help and browser group document startup flags" {
+    let main_text: str = help_main()
+    assert main_text.len() > 500u64
+    assert main_text.contains("BROWSER")
+    assert main_text.contains("HELP GROUPS")
+    assert main_text.contains("--headless")
+    assert main_text.contains("--port")
+    assert main_text.contains("--user-data-dir")
+    assert main_text.contains("--auth-token")
+    assert main_text.contains("@e2")
+
+    assert help_group("browser").is_some()
+    if help_group("browser") is .Some(browser_text) {
+        assert browser_text.contains("--headless")
+        assert browser_text.contains("--port")
+        assert browser_text.contains("--user-data-dir")
+        assert browser_text.contains("--auth-token")
+        assert browser_text.contains("CDP")
+    }
+}
+
+test "skills list and documents are complete" {
+    let list: str = skills_list()
+    assert list.contains("core")
+    assert list.contains("commands")
+
+    assert skills_get("core").is_some()
+    if skills_get("core") is .Some(core_text) {
+        assert core_text.len() > 500u64
+        assert core_text.contains("snapshot")
+        assert core_text.contains("@e")
+        assert core_text.contains("--headless")
+        assert core_text.contains("--port")
+        assert core_text.contains("--user-data-dir")
+        assert core_text.contains("--auth-token")
+        assert core_text.contains("network-idle")
+    }
+
+    assert skills_get("commands").is_some()
+    if skills_get("commands") is .Some(commands_text) {
+        assert commands_text.len() > 500u64
+        assert commands_text.contains("snapshot")
+        assert commands_text.contains("click")
+        assert commands_text.contains("fill")
+        assert commands_text.contains("--headless")
+        assert commands_text.contains("--port")
+        assert commands_text.contains("--user-data-dir")
+        assert commands_text.contains("--auth-token")
+    }
+
+    assert skills_get("unknown") == .None
+    assert skills_get("") == .None
+}
+
+test "page helper is a non-empty v3 IIFE with the key hooks" {
+    let js: str = PAGE_HELPER_JS
+    assert js.len() > 5_000u64
+    assert js.starts_with("(function () {")
+    assert js.ends_with("})()")
+    assert !js.contains("###")
+    assert js.contains("VERSION = 3")
+    assert js.contains("window.__anoa")
+    assert js.contains("snapshot: function")
+    assert js.contains("INTERACTIVE")
+    assert js.contains("data-anoa-ref")
+    assert js.contains("resolve: function")
+    assert js.contains("hit: function")
+    assert js.contains("elementFromPoint")
+    assert js.contains("coveredBy")
+    assert js.contains("fill: function")
+    assert js.contains("Object.getOwnPropertyDescriptor")
+    assert js.contains("new Event('input'")
+    assert js.contains("new Event('change'")
+    assert js.contains("get: function (kind, target, attr)")
+    assert js.contains("find: function (kind, needle, nth)")
+    assert js.contains("console[level]")
+    assert js.contains("unhandledrejection")
+    assert js.contains("window.fetch")
+    assert js.contains("XMLHttpRequest")
+    assert js.contains("LOG_CAP = 500")
+    assert js.contains("clearHistory")
+}
